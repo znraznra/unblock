@@ -1,0 +1,114 @@
+package com.example.engine
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PuzzleEngineTest {
+
+  @Test
+  fun `deterministic level generation produces identical puzzles for same level`() {
+    val first = PuzzleGenerator.generateLevel(12)
+    val second = PuzzleGenerator.generateLevel(12)
+    assertEquals(first, second)
+
+    val dailyA = PuzzleGenerator.generateDaily("2026-11-28")
+    val dailyB = PuzzleGenerator.generateDaily("2026-11-28")
+    assertEquals(dailyA, dailyB)
+  }
+
+  @Test
+  fun `levels across all 4 tiers are valid, solver-verified, and match tier par bounds`() {
+    val sampleLevels = listOf(1, 5, 15, 16, 25, 40, 41, 58, 75, 76, 85, 100)
+    for (lvl in sampleLevels) {
+      val puzzle = PuzzleGenerator.generateLevel(lvl)
+      assertTrue("Layout invalid on level $lvl", BoardRules.validateLayout(puzzle.pieces))
+      val verifiedPar = BoardSolver.solvePar(puzzle.pieces, maxStates = 131_072)
+      assertNotNull("Level $lvl unsolvable", verifiedPar)
+      assertEquals("Par mismatch on level $lvl", verifiedPar, puzzle.parMoves)
+
+      val expectedTier = DifficultyTier.forLevel(lvl)
+      assertEquals(expectedTier, puzzle.tier)
+      assertTrue(
+        "Level $lvl par=${puzzle.parMoves} below tier ${expectedTier.label} min ${expectedTier.minPar}",
+        puzzle.parMoves >= expectedTier.minPar,
+      )
+      if (expectedTier == DifficultyTier.BEGINNER) {
+        assertTrue(
+          "Beginner level $lvl should not use 1x3/3x1 heavy beams",
+          puzzle.pieces.none { !it.isTarget && it.length == 3 },
+        )
+      }
+      if (expectedTier != DifficultyTier.BEGINNER) {
+        assertTrue(
+          "Intermediate+ level $lvl should include heavy beams",
+          puzzle.pieces.any { !it.isTarget && it.length == 3 },
+        )
+      }
+    }
+  }
+
+  @Test
+  fun `move validation and collision rules block overlapping and off-axis slides`() {
+    val pieces =
+      listOf(
+        BlockPiece(0, Orientation.HORIZONTAL, 2, row = 2, col = 0, isTarget = true),
+        BlockPiece(1, Orientation.VERTICAL, 2, row = 1, col = 3),
+        BlockPiece(2, Orientation.HORIZONTAL, 3, row = 0, col = 0),
+      )
+
+    // Target at (2,0) can slide right only to col=1 because piece 1 is at col=3
+    val targetBounds = BoardRules.computeSlideBounds(pieces, 0)
+    assertEquals(0..1, targetBounds)
+    assertTrue(BoardRules.isMoveValid(pieces, 0, targetRow = 2, targetCol = 1))
+    assertFalse(BoardRules.isMoveValid(pieces, 0, targetRow = 2, targetCol = 2))
+    assertFalse(BoardRules.isMoveValid(pieces, 0, targetRow = 2, targetCol = 4))
+    // Off-axis move rejected
+    assertFalse(BoardRules.isMoveValid(pieces, 0, targetRow = 1, targetCol = 0))
+
+    // Move vertical piece 1 out of row 2 (down to row 3)
+    val vertBounds = BoardRules.computeSlideBounds(pieces, 1)
+    assertEquals(0..4, vertBounds)
+    val afterClear = BoardRules.applyMove(pieces, 1, targetRow = 3, targetCol = 3)
+    assertFalse(BoardRules.isSolved(afterClear))
+
+    // Now target can slide unobstructed in 1 move straight to col=4 (exit notch)
+    assertTrue(BoardRules.isMoveValid(afterClear, 0, targetRow = 2, targetCol = 4))
+    val solvedBoard = BoardRules.applyMove(afterClear, 0, targetRow = 2, targetCol = 4)
+    assertTrue(BoardRules.isSolved(solvedBoard))
+  }
+
+  @Test
+  fun `ghost hint solver returns exact optimal next move from mid-game state`() {
+    val puzzle = PuzzleGenerator.generateLevel(18)
+    var current = puzzle.pieces
+    var stepsTaken = 0
+    while (!BoardRules.isSolved(current) && stepsTaken < puzzle.parMoves + 2) {
+      val hint = BoardSolver.solveFirstMove(current)
+      assertNotNull("Hint should exist before puzzle is solved", hint)
+      hint!!
+      assertTrue(BoardRules.isMoveValid(current, hint.pieceId, hint.toRow, hint.toCol))
+      current = BoardRules.applyMove(current, hint.pieceId, hint.toRow, hint.toCol)
+      stepsTaken++
+    }
+    assertTrue("Following Ghost Hints should solve the board", BoardRules.isSolved(current))
+    assertEquals("Following Ghost Hints should match exact par", puzzle.parMoves, stepsTaken)
+  }
+
+  @Test
+  fun `calendar streak calculation handles consecutive days and broken streaks`() {
+    val today = "2026-11-28"
+    val consecutive = listOf("2026-11-28", "2026-11-27", "2026-11-26", "2026-11-24")
+    assertEquals(3, CalendarUtils.calculateCurrentStreak(consecutive, today))
+    assertEquals(3, CalendarUtils.calculateBestStreak(consecutive))
+
+    val yesterdayStillActive = listOf("2026-11-27", "2026-11-26")
+    assertEquals(2, CalendarUtils.calculateCurrentStreak(yesterdayStillActive, today))
+
+    val broken = listOf("2026-11-25", "2026-11-24", "2026-11-23")
+    assertEquals(0, CalendarUtils.calculateCurrentStreak(broken, today))
+    assertEquals(3, CalendarUtils.calculateBestStreak(broken))
+  }
+}

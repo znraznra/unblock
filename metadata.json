@@ -1,0 +1,6 @@
+{
+  "name": "Unblock!",
+  "description": "A minimalist, 100% offline 6x6 sliding-block unblocking puzzle game by znraznra, engineered for low-memory devices.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

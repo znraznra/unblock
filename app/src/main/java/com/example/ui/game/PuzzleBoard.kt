@@ -1,0 +1,594 @@
+package com.example.ui.game
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.SwipeRight
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.engine.BlockPiece
+import com.example.engine.BoardRules
+import com.example.engine.EXIT_COL
+import com.example.engine.EXIT_ROW
+import com.example.engine.GRID_SIZE
+import com.example.engine.HintMove
+import com.example.engine.Orientation
+import com.example.ui.theme.LocalUnblockPalette
+import com.example.ui.theme.UnblockPalette
+import kotlin.math.roundToInt
+
+@Composable
+fun PuzzleBoard(
+  pieces: List<BlockPiece>,
+  boardGeneration: Int,
+  isWon: Boolean,
+  activeHint: HintMove?,
+  showOnboarding: Boolean,
+  colorblindPatternsEnabled: Boolean,
+  onPiecePickup: () -> Unit,
+  onGridCellTick: () -> Unit,
+  onBlockedBump: () -> Unit,
+  onCommitMove: (pieceId: Int, targetRow: Int, targetCol: Int) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val palette = LocalUnblockPalette.current
+  val currentPieces by rememberUpdatedState(pieces)
+  val density = LocalDensity.current
+
+  val exitSlideOut = remember(boardGeneration) { Animatable(0f) }
+  LaunchedEffect(isWon, boardGeneration) {
+    if (isWon) {
+      exitSlideOut.animateTo(
+        targetValue = 2.4f,
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+      )
+    } else {
+      exitSlideOut.snapTo(0f)
+    }
+  }
+
+  BoxWithConstraints(
+    modifier =
+      modifier
+        .aspectRatio(1f)
+        .testTag("puzzle_board"),
+    contentAlignment = Alignment.Center,
+  ) {
+    val outerSizeDp = minOf(maxWidth, maxHeight)
+    val framePaddingDp = 12.dp
+    val gridSizeDp = (outerSizeDp - framePaddingDp * 2).coerceAtLeast(120.dp)
+    val cellSizeDp = gridSizeDp / GRID_SIZE
+    val cellSizePx = with(density) { cellSizeDp.toPx() }
+    val framePaddingPx = with(density) { framePaddingDp.toPx() }
+
+    val hintPulse =
+      if (activeHint != null) {
+        val transition = rememberInfiniteTransition(label = "hintPulse")
+        transition.animateFloat(
+          initialValue = 0.45f,
+          targetValue = 1.0f,
+          animationSpec =
+            infiniteRepeatable(
+              animation = tween(750, easing = FastOutSlowInEasing),
+              repeatMode = RepeatMode.Reverse,
+            ),
+          label = "hintAlpha",
+        ).value
+      } else {
+        0f
+      }
+
+    // Recessed frame + 6x6 grid sockets + Row 2 open right-edge exit notch
+    Box(
+      modifier =
+        Modifier.size(outerSizeDp)
+          .shadow(12.dp, RoundedCornerShape(22.dp))
+          .clip(RoundedCornerShape(22.dp))
+          .background(palette.boardFrame)
+    ) {
+      val exitCd = stringResource(R.string.cd_exit_notch)
+      Canvas(
+        modifier =
+          Modifier.fillMaxSize().semantics { contentDescription = exitCd }
+      ) {
+        val trayLeft = framePaddingPx
+        val trayTop = framePaddingPx
+        val traySize = cellSizePx * GRID_SIZE
+
+        // Recessed inner tray
+        drawRoundRect(
+          color = palette.boardTray,
+          topLeft = Offset(trayLeft - 3f, trayTop - 3f),
+          size = Size(traySize + 6f, traySize + 6f),
+          cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+        )
+
+        // Open exit notch cut through the right frame at EXIT_ROW (row 2)
+        val exitTop = trayTop + EXIT_ROW * cellSizePx
+        drawRect(
+          color = palette.boardTray,
+          topLeft = Offset(trayLeft + traySize - 2f, exitTop + 2f),
+          size = Size(framePaddingPx + 8f, cellSizePx - 4f),
+        )
+        // Subtle exit glow strip along right wall opening
+        drawRect(
+          brush =
+            Brush.horizontalGradient(
+              colors = listOf(Color.Transparent, palette.boardExitGlow.copy(alpha = 0.45f)),
+              startX = trayLeft + traySize - cellSizePx * 0.2f,
+              endX = size.width,
+            ),
+          topLeft = Offset(trayLeft + traySize - cellSizePx * 0.2f, exitTop + 4f),
+          size = Size(framePaddingPx + cellSizePx * 0.2f, cellSizePx - 8f),
+        )
+
+        // Exit directional chevrons in the right wall notch
+        val chevronCenterX = trayLeft + traySize + framePaddingPx * 0.5f
+        val chevronCenterY = exitTop + cellSizePx * 0.5f
+        val chevSize = framePaddingPx * 0.26f
+        val chevPath =
+          Path().apply {
+            moveTo(chevronCenterX - chevSize, chevronCenterY - chevSize)
+            lineTo(chevronCenterX + chevSize * 0.4f, chevronCenterY)
+            lineTo(chevronCenterX - chevSize, chevronCenterY + chevSize)
+          }
+        drawPath(
+          path = chevPath,
+          color = palette.boardExitGlow,
+          style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+
+        // 6x6 recessed cell sockets
+        val socketGap = 3.dp.toPx()
+        val socketRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+        for (r in 0 until GRID_SIZE) {
+          for (c in 0 until GRID_SIZE) {
+            drawRoundRect(
+              color = palette.boardCellSocket,
+              topLeft = Offset(trayLeft + c * cellSizePx + socketGap, trayTop + r * cellSizePx + socketGap),
+              size = Size(cellSizePx - socketGap * 2, cellSizePx - socketGap * 2),
+              cornerRadius = socketRadius,
+            )
+          }
+        }
+      }
+
+      // Inner grid container holding draggable blocks + hint overlay + onboarding gesture
+      Box(
+        modifier =
+          Modifier.padding(framePaddingDp)
+            .size(gridSizeDp)
+      ) {
+        // Ghost Hint target silhouette and directional arrow (rendered behind blocks or clearly layered)
+        if (activeHint != null) {
+          val hintedPiece = pieces.firstOrNull { it.id == activeHint.pieceId }
+          if (hintedPiece != null) {
+            val ghostPad = 3.dp
+            val ghostWidth =
+              cellSizeDp *
+                (if (hintedPiece.orientation == Orientation.HORIZONTAL) hintedPiece.length else 1) -
+                ghostPad * 2
+            val ghostHeight =
+              cellSizeDp *
+                (if (hintedPiece.orientation == Orientation.VERTICAL) hintedPiece.length else 1) -
+                ghostPad * 2
+
+            Box(
+              modifier =
+                Modifier.offset(
+                    x = cellSizeDp * activeHint.toCol + ghostPad,
+                    y = cellSizeDp * activeHint.toRow + ghostPad,
+                  )
+                  .size(width = ghostWidth, height = ghostHeight)
+                  .clip(RoundedCornerShape(10.dp))
+                  .background(palette.accentHint.copy(alpha = 0.22f * hintPulse))
+                  .border(
+                    width = 2.dp,
+                    color = palette.accentHint.copy(alpha = 0.85f * hintPulse),
+                    shape = RoundedCornerShape(10.dp),
+                  )
+                  .testTag("ghost_hint_target")
+            )
+          }
+        }
+
+        // Sliding Pieces
+        pieces.forEach { piece ->
+          key(piece.id, boardGeneration) {
+            val isHinted = activeHint?.pieceId == piece.id
+            val extraExitOffsetPx = if (piece.isTarget && isWon) exitSlideOut.value * cellSizePx else 0f
+
+            SlidingBlockView(
+              piece = piece,
+              cellSizePx = cellSizePx,
+              palette = palette,
+              isInteractive = !isWon,
+              isHinted = isHinted,
+              hintPulse = hintPulse,
+              colorblindPatternsEnabled = colorblindPatternsEnabled,
+              extraExitOffsetPx = extraExitOffsetPx,
+              getSlideBounds = { BoardRules.computeSlideBounds(currentPieces, piece.id) },
+              onPickup = onPiecePickup,
+              onGridTick = onGridCellTick,
+              onBlockedBump = onBlockedBump,
+              onCommit = { targetRow, targetCol ->
+                onCommitMove(piece.id, targetRow, targetCol)
+              },
+            )
+          }
+        }
+
+        // Directional arrow overlay for Ghost Hint
+        if (activeHint != null) {
+          val hintedPiece = pieces.firstOrNull { it.id == activeHint.pieceId }
+          if (hintedPiece != null) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+              val halfW =
+                (if (hintedPiece.orientation == Orientation.HORIZONTAL) hintedPiece.length else 1) *
+                  cellSizePx *
+                  0.5f
+              val halfH =
+                (if (hintedPiece.orientation == Orientation.VERTICAL) hintedPiece.length else 1) *
+                  cellSizePx *
+                  0.5f
+              val start =
+                Offset(
+                  activeHint.fromCol * cellSizePx + halfW,
+                  activeHint.fromRow * cellSizePx + halfH,
+                )
+              val end =
+                Offset(
+                  activeHint.toCol * cellSizePx + halfW,
+                  activeHint.toRow * cellSizePx + halfH,
+                )
+              val arrowColor = palette.accentHint.copy(alpha = 0.92f * hintPulse)
+              drawLine(
+                color = arrowColor,
+                start = start,
+                end = end,
+                strokeWidth = 3.5.dp.toPx(),
+                cap = StrokeCap.Round,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
+              )
+              val dx = end.x - start.x
+              val dy = end.y - start.y
+              val len = kotlin.math.hypot(dx, dy).coerceAtLeast(1f)
+              val ux = dx / len
+              val uy = dy / len
+              val headLen = 11.dp.toPx()
+              val p1 = Offset(end.x - ux * headLen - uy * headLen * 0.55f, end.y - uy * headLen + ux * headLen * 0.55f)
+              val p2 = Offset(end.x - ux * headLen + uy * headLen * 0.55f, end.y - uy * headLen - ux * headLen * 0.55f)
+              drawLine(arrowColor, end, p1, strokeWidth = 3.5.dp.toPx(), cap = StrokeCap.Round)
+              drawLine(arrowColor, end, p2, strokeWidth = 3.5.dp.toPx(), cap = StrokeCap.Round)
+            }
+          }
+        }
+
+        // Zero-text Level 1 animated gesture tutorial overlay
+        if (showOnboarding && !isWon) {
+          LevelOneGestureOverlay(
+            pieces = pieces,
+            cellSizeDp = cellSizeDp,
+            palette = palette,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SlidingBlockView(
+  piece: BlockPiece,
+  cellSizePx: Float,
+  palette: UnblockPalette,
+  isInteractive: Boolean,
+  isHinted: Boolean,
+  hintPulse: Float,
+  colorblindPatternsEnabled: Boolean,
+  extraExitOffsetPx: Float,
+  getSlideBounds: () -> IntRange,
+  onPickup: () -> Unit,
+  onGridTick: () -> Unit,
+  onBlockedBump: () -> Unit,
+  onCommit: (targetRow: Int, targetCol: Int) -> Unit,
+) {
+  val isHorizontal = piece.orientation == Orientation.HORIZONTAL
+  val widthCells = if (isHorizontal) piece.length else 1
+  val heightCells = if (isHorizontal) 1 else piece.length
+
+  var isDragging by remember { mutableStateOf(false) }
+  var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+  var dragBounds by remember { mutableStateOf(0..0) }
+  var lastTickCell by remember { mutableIntStateOf(if (isHorizontal) piece.col else piece.row) }
+  var bumpSignaled by remember { mutableStateOf(false) }
+
+  val targetAxisPos = if (isHorizontal) piece.col else piece.row
+  val animatedBasePx by
+    animateFloatAsState(
+      targetValue = targetAxisPos * cellSizePx,
+      animationSpec = spring(dampingRatio = 0.74f, stiffness = 560f),
+      label = "blockSnap",
+    )
+
+  val fixedAxisPx = (if (isHorizontal) piece.row else piece.col) * cellSizePx
+  val currentAxisPx =
+    if (isDragging) {
+      targetAxisPos * cellSizePx + dragOffsetPx
+    } else {
+      animatedBasePx + extraExitOffsetPx
+    }
+
+  val offsetX = if (isHorizontal) currentAxisPx.roundToInt() else fixedAxisPx.roundToInt()
+  val offsetY = if (isHorizontal) fixedAxisPx.roundToInt() else currentAxisPx.roundToInt()
+
+  val density = LocalDensity.current
+  val padPx = with(density) { 3.dp.toPx() }
+  val widthDp = with(density) { (widthCells * cellSizePx - padPx * 2).toDp() }
+  val heightDp = with(density) { (heightCells * cellSizePx - padPx * 2).toDp() }
+
+  val baseColor =
+    when {
+      piece.isTarget -> palette.targetBlock
+      piece.length == 3 -> palette.blockerHeavy
+      isHorizontal -> palette.blockerHorizontal
+      else -> palette.blockerVertical
+    }
+  val borderColor =
+    when {
+      isHinted -> palette.accentHint.copy(alpha = 0.95f * hintPulse)
+      piece.isTarget -> palette.targetBlockBorder
+      else -> palette.blockerBorder
+    }
+
+  val blockDescription =
+    when {
+      piece.isTarget -> stringResource(R.string.cd_target_block)
+      isHorizontal -> stringResource(R.string.cd_blocker_horizontal)
+      else -> stringResource(R.string.cd_blocker_vertical)
+    }
+
+  Box(
+    modifier =
+      Modifier.offset { IntOffset(offsetX + padPx.roundToInt(), offsetY + padPx.roundToInt()) }
+        .size(width = widthDp, height = heightDp)
+        .shadow(
+          elevation = if (isDragging || piece.isTarget) 8.dp else 4.dp,
+          shape = RoundedCornerShape(10.dp),
+        )
+        .clip(RoundedCornerShape(10.dp))
+        .background(
+          if (piece.isTarget) {
+            Brush.verticalGradient(listOf(palette.targetBlockHighlight, palette.targetBlock))
+          } else {
+            Brush.verticalGradient(listOf(baseColor.copy(alpha = 0.96f), baseColor))
+          }
+        )
+        .border(
+          width = if (isHinted) 2.5.dp else 1.2.dp,
+          color = borderColor,
+          shape = RoundedCornerShape(10.dp),
+        )
+        .semantics { contentDescription = blockDescription }
+        .testTag(if (piece.isTarget) "target_block" else "blocker_${piece.id}")
+        .pointerInput(piece.id, piece.row, piece.col, isInteractive, cellSizePx) {
+          if (!isInteractive) return@pointerInput
+          detectDragGestures(
+            onDragStart = {
+              dragBounds = getSlideBounds()
+              dragOffsetPx = 0f
+              lastTickCell = targetAxisPos
+              bumpSignaled = false
+              isDragging = true
+              onPickup()
+            },
+            onDragEnd = {
+              val finalCell =
+                ((targetAxisPos * cellSizePx + dragOffsetPx) / cellSizePx)
+                  .roundToInt()
+                  .coerceIn(dragBounds.first, dragBounds.last)
+              isDragging = false
+              dragOffsetPx = 0f
+              if (finalCell != targetAxisPos) {
+                if (isHorizontal) {
+                  onCommit(piece.row, finalCell)
+                } else {
+                  onCommit(finalCell, piece.col)
+                }
+              }
+            },
+            onDragCancel = {
+              isDragging = false
+              dragOffsetPx = 0f
+            },
+            onDrag = { change, dragAmount ->
+              change.consume()
+              val delta = if (isHorizontal) dragAmount.x else dragAmount.y
+              val minOffsetPx = (dragBounds.first - targetAxisPos) * cellSizePx
+              val maxOffsetPx = (dragBounds.last - targetAxisPos) * cellSizePx
+              val rawNext = dragOffsetPx + delta
+
+              if ((rawNext < minOffsetPx - 14f || rawNext > maxOffsetPx + 14f) && !bumpSignaled) {
+                bumpSignaled = true
+                onBlockedBump()
+              } else if (rawNext in (minOffsetPx + 4f)..(maxOffsetPx - 4f)) {
+                bumpSignaled = false
+              }
+
+              dragOffsetPx = rawNext.coerceIn(minOffsetPx, maxOffsetPx)
+              val nearestCell =
+                ((targetAxisPos * cellSizePx + dragOffsetPx) / cellSizePx)
+                  .roundToInt()
+                  .coerceIn(dragBounds.first, dragBounds.last)
+              if (nearestCell != lastTickCell) {
+                lastTickCell = nearestCell
+                onGridTick()
+              }
+            },
+          )
+        }
+  ) {
+    // Tactile colorblind patterns + Target Block directional chevron emblem
+    Canvas(modifier = Modifier.fillMaxSize()) {
+      if (colorblindPatternsEnabled) {
+        if (piece.isTarget) {
+          // Crisp double-chevron pointing right toward the exit notch
+          val cx = size.width * 0.52f
+          val cy = size.height * 0.5f
+          val s = minOf(size.height, size.width) * 0.17f
+          val stroke = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+          val chev1 =
+            Path().apply {
+              moveTo(cx - s * 1.4f, cy - s)
+              lineTo(cx - s * 0.4f, cy)
+              lineTo(cx - s * 1.4f, cy + s)
+            }
+          val chev2 =
+            Path().apply {
+              moveTo(cx + s * 0.1f, cy - s)
+              lineTo(cx + s * 1.1f, cy)
+              lineTo(cx + s * 0.1f, cy + s)
+            }
+          drawPath(chev1, color = Color.White.copy(alpha = 0.85f), style = stroke)
+          drawPath(chev2, color = Color.White.copy(alpha = 0.85f), style = stroke)
+        } else if (isHorizontal) {
+          // Subtle horizontal grain lines
+          val lineStroke = 1.6.dp.toPx()
+          val insetX = size.width * 0.16f
+          for (frac in floatArrayOf(0.32f, 0.5f, 0.68f)) {
+            val y = size.height * frac
+            drawLine(
+              color = palette.blockerGrain,
+              start = Offset(insetX, y),
+              end = Offset(size.width - insetX, y),
+              strokeWidth = lineStroke,
+              cap = StrokeCap.Round,
+            )
+          }
+        } else {
+          // Subtle vertical grain lines
+          val lineStroke = 1.6.dp.toPx()
+          val insetY = size.height * 0.16f
+          for (frac in floatArrayOf(0.32f, 0.5f, 0.68f)) {
+            val x = size.width * frac
+            drawLine(
+              color = palette.blockerGrain,
+              start = Offset(x, insetY),
+              end = Offset(x, size.height - insetY),
+              strokeWidth = lineStroke,
+              cap = StrokeCap.Round,
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Zero-text animated gesture onboarding overlay on Level 1 demonstrating dragging a blocker or the
+ * coral target block toward the exit notch.
+ */
+@Composable
+private fun LevelOneGestureOverlay(
+  pieces: List<BlockPiece>,
+  cellSizeDp: androidx.compose.ui.unit.Dp,
+  palette: UnblockPalette,
+) {
+  val target = pieces.firstOrNull { it.isTarget } ?: return
+  val firstHint = remember(pieces) { com.example.engine.BoardSolver.solveFirstMove(pieces) }
+  val transition = rememberInfiniteTransition(label = "onboarding")
+  val slideFraction by
+    transition.animateFloat(
+      initialValue = 0f,
+      targetValue = 1f,
+      animationSpec =
+        infiniteRepeatable(
+          animation = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
+          repeatMode = RepeatMode.Restart,
+        ),
+      label = "onboardingSlide",
+    )
+
+  val fromRow = firstHint?.fromRow ?: target.row
+  val fromCol = firstHint?.fromCol ?: target.col
+  val toRow = firstHint?.toRow ?: EXIT_ROW
+  val toCol = firstHint?.toCol ?: EXIT_COL
+
+  val curRow = fromRow + (toRow - fromRow) * slideFraction
+  val curCol = fromCol + (toCol - fromCol) * slideFraction
+
+  Box(
+    modifier =
+      Modifier.offset(
+          x = cellSizeDp * (curCol + 0.55f),
+          y = cellSizeDp * (curRow + 0.25f),
+        )
+        .size(38.dp)
+        .clip(RoundedCornerShape(19.dp))
+        .background(palette.surface.copy(alpha = 0.88f))
+        .border(1.5.dp, palette.accentHint, RoundedCornerShape(19.dp))
+        .testTag("onboarding_gesture_overlay"),
+    contentAlignment = Alignment.Center,
+  ) {
+    Icon(
+      imageVector =
+        if (fromRow == toRow) Icons.Rounded.SwipeRight else Icons.Rounded.TouchApp,
+      contentDescription = null,
+      tint = palette.accentHint,
+      modifier = Modifier.size(22.dp),
+    )
+  }
+}
