@@ -4,7 +4,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -12,7 +11,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.aspectRatio
@@ -30,7 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -67,7 +68,9 @@ import com.example.engine.HintMove
 import com.example.engine.Orientation
 import com.example.ui.theme.LocalUnblockPalette
 import com.example.ui.theme.UnblockPalette
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sign
 
 @Composable
 fun PuzzleBoard(
@@ -85,6 +88,11 @@ fun PuzzleBoard(
 ) {
   val palette = LocalUnblockPalette.current
   val currentPieces by rememberUpdatedState(pieces)
+  val currentIsWon by rememberUpdatedState(isWon)
+  val currentOnPickup by rememberUpdatedState(onPiecePickup)
+  val currentOnTick by rememberUpdatedState(onGridCellTick)
+  val currentOnBlocked by rememberUpdatedState(onBlockedBump)
+  val currentOnCommit by rememberUpdatedState(onCommitMove)
   val density = LocalDensity.current
 
   val exitSlideOut = remember(boardGeneration) { Animatable(0f) }
@@ -98,6 +106,11 @@ fun PuzzleBoard(
       exitSlideOut.snapTo(0f)
     }
   }
+
+  // Stationary board-level drag state to prevent moving-offset coordinate feedback jitter
+  var activeDragPieceId by remember(boardGeneration) { mutableStateOf<Int?>(null) }
+  var activeDragPx by remember(boardGeneration) { mutableFloatStateOf(0f) }
+  val releaseSeedPx = remember(boardGeneration) { mutableStateMapOf<Int, Float>() }
 
   BoxWithConstraints(
     modifier =
@@ -139,10 +152,7 @@ fun PuzzleBoard(
           .background(palette.boardFrame)
     ) {
       val exitCd = stringResource(R.string.cd_exit_notch)
-      Canvas(
-        modifier =
-          Modifier.fillMaxSize().semantics { contentDescription = exitCd }
-      ) {
+      Canvas(modifier = Modifier.fillMaxSize().semantics { contentDescription = exitCd }) {
         val trayLeft = framePaddingPx
         val trayTop = framePaddingPx
         val traySize = cellSizePx * GRID_SIZE
@@ -162,7 +172,6 @@ fun PuzzleBoard(
           topLeft = Offset(trayLeft + traySize - 2f, exitTop + 2f),
           size = Size(framePaddingPx + 8f, cellSizePx - 4f),
         )
-        // Subtle exit glow strip along right wall opening
         drawRect(
           brush =
             Brush.horizontalGradient(
@@ -174,7 +183,6 @@ fun PuzzleBoard(
           size = Size(framePaddingPx + cellSizePx * 0.2f, cellSizePx - 8f),
         )
 
-        // Exit directional chevrons in the right wall notch
         val chevronCenterX = trayLeft + traySize + framePaddingPx * 0.5f
         val chevronCenterY = exitTop + cellSizePx * 0.5f
         val chevSize = framePaddingPx * 0.26f
@@ -190,14 +198,14 @@ fun PuzzleBoard(
           style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
 
-        // 6x6 recessed cell sockets
         val socketGap = 3.dp.toPx()
         val socketRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
         for (r in 0 until GRID_SIZE) {
           for (c in 0 until GRID_SIZE) {
             drawRoundRect(
               color = palette.boardCellSocket,
-              topLeft = Offset(trayLeft + c * cellSizePx + socketGap, trayTop + r * cellSizePx + socketGap),
+              topLeft =
+                Offset(trayLeft + c * cellSizePx + socketGap, trayTop + r * cellSizePx + socketGap),
               size = Size(cellSizePx - socketGap * 2, cellSizePx - socketGap * 2),
               cornerRadius = socketRadius,
             )
@@ -205,13 +213,126 @@ fun PuzzleBoard(
         }
       }
 
-      // Inner grid container holding draggable blocks + hint overlay + onboarding gesture
+      // Stationary inner 6x6 grid container handling all piece touch/flick gestures cleanly
       Box(
         modifier =
           Modifier.padding(framePaddingDp)
             .size(gridSizeDp)
+            .pointerInput(boardGeneration, cellSizePx) {
+              if (cellSizePx <= 0f) return@pointerInput
+              val flickVelocityThreshold = cellSizePx * 4.5f
+              val minDragSlopPx = 3f
+
+              awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                if (currentIsWon) return@awaitEachGesture
+
+                val hitCol = down.position.x / cellSizePx
+                val hitRow = down.position.y / cellSizePx
+                val piece =
+                  currentPieces.firstOrNull { p ->
+                    val w = if (p.orientation == Orientation.HORIZONTAL) p.length.toFloat() else 1f
+                    val h = if (p.orientation == Orientation.VERTICAL) p.length.toFloat() else 1f
+                    hitCol >= p.col - 0.08f &&
+                      hitCol <= p.col + w + 0.08f &&
+                      hitRow >= p.row - 0.08f &&
+                      hitRow <= p.row + h + 0.08f
+                  } ?: return@awaitEachGesture
+
+                val isHoriz = piece.orientation == Orientation.HORIZONTAL
+                val startCell = if (isHoriz) piece.col else piece.row
+                val startPx = startCell * cellSizePx
+                val dragBounds = BoardRules.computeSlideBounds(currentPieces, piece.id)
+                val minPx = dragBounds.first * cellSizePx
+                val maxPx = dragBounds.last * cellSizePx
+
+                val velocityTracker = VelocityTracker()
+                velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                var clampedPx = startPx
+                var lastTickCell = startCell
+                var bumpSignaled = false
+                var pickedUp = false
+
+                activeDragPieceId = piece.id
+                activeDragPx = startPx
+
+                while (true) {
+                  val event = awaitPointerEvent()
+                  val change =
+                    event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                  if (change == null || !change.pressed) {
+                    break
+                  }
+
+                  val deltaFromDown =
+                    if (isHoriz) {
+                      change.position.x - down.position.x
+                    } else {
+                      change.position.y - down.position.y
+                    }
+
+                  if (!pickedUp && abs(deltaFromDown) >= minDragSlopPx) {
+                    pickedUp = true
+                    currentOnPickup()
+                  }
+
+                  velocityTracker.addPosition(change.uptimeMillis, change.position)
+                  change.consume()
+
+                  val rawPx = startPx + deltaFromDown
+                  if ((rawPx < minPx - 14f || rawPx > maxPx + 14f) && !bumpSignaled) {
+                    bumpSignaled = true
+                    currentOnBlocked()
+                  } else if (rawPx in (minPx + 4f)..(maxPx - 4f)) {
+                    bumpSignaled = false
+                  }
+
+                  clampedPx = rawPx.coerceIn(minPx, maxPx)
+                  activeDragPx = clampedPx
+
+                  val nearestCell =
+                    (clampedPx / cellSizePx)
+                      .roundToInt()
+                      .coerceIn(dragBounds.first, dragBounds.last)
+                  if (nearestCell != lastTickCell) {
+                    lastTickCell = nearestCell
+                    currentOnTick()
+                  }
+                }
+
+                // Compute smooth flick-aware snap target
+                val velocity = velocityTracker.calculateVelocity()
+                val axisVelocity = if (isHoriz) velocity.x else velocity.y
+                val projectedPx = (clampedPx + axisVelocity * 0.08f).coerceIn(minPx, maxPx)
+                var finalCell =
+                  (projectedPx / cellSizePx)
+                    .roundToInt()
+                    .coerceIn(dragBounds.first, dragBounds.last)
+
+                // Support quick short flicks: fast swipe advances at least 1 cell in flick direction
+                if (finalCell == startCell && abs(axisVelocity) > flickVelocityThreshold) {
+                  val step = sign(axisVelocity).toInt()
+                  finalCell = (startCell + step).coerceIn(dragBounds.first, dragBounds.last)
+                }
+
+                // Seed the block's animatable from exact finger release px so zero snap-back occurs
+                if (abs(clampedPx - startPx) > 0.5f) {
+                  releaseSeedPx[piece.id] = clampedPx
+                }
+                activeDragPieceId = null
+
+                if (finalCell != startCell) {
+                  if (isHoriz) {
+                    currentOnCommit(piece.id, piece.row, finalCell)
+                  } else {
+                    currentOnCommit(piece.id, finalCell, piece.col)
+                  }
+                }
+              }
+            }
       ) {
-        // Ghost Hint target silhouette and directional arrow (rendered behind blocks or clearly layered)
+        // Ghost Hint target silhouette
         if (activeHint != null) {
           val hintedPiece = pieces.firstOrNull { it.id == activeHint.pieceId }
           if (hintedPiece != null) {
@@ -247,25 +368,23 @@ fun PuzzleBoard(
         // Sliding Pieces
         pieces.forEach { piece ->
           key(piece.id, boardGeneration) {
+            val isDraggingThis = activeDragPieceId == piece.id
             val isHinted = activeHint?.pieceId == piece.id
-            val extraExitOffsetPx = if (piece.isTarget && isWon) exitSlideOut.value * cellSizePx else 0f
+            val extraExitOffsetPx =
+              if (piece.isTarget && isWon) exitSlideOut.value * cellSizePx else 0f
 
             SlidingBlockView(
               piece = piece,
               cellSizePx = cellSizePx,
               palette = palette,
-              isInteractive = !isWon,
+              isDragging = isDraggingThis,
+              dragOverridePx = if (isDraggingThis) activeDragPx else null,
+              releaseSeedPx = releaseSeedPx[piece.id],
+              onReleaseSeedConsumed = { releaseSeedPx.remove(piece.id) },
               isHinted = isHinted,
               hintPulse = hintPulse,
               colorblindPatternsEnabled = colorblindPatternsEnabled,
               extraExitOffsetPx = extraExitOffsetPx,
-              getSlideBounds = { BoardRules.computeSlideBounds(currentPieces, piece.id) },
-              onPickup = onPiecePickup,
-              onGridTick = onGridCellTick,
-              onBlockedBump = onBlockedBump,
-              onCommit = { targetRow, targetCol ->
-                onCommitMove(piece.id, targetRow, targetCol)
-              },
             )
           }
         }
@@ -308,8 +427,16 @@ fun PuzzleBoard(
               val ux = dx / len
               val uy = dy / len
               val headLen = 11.dp.toPx()
-              val p1 = Offset(end.x - ux * headLen - uy * headLen * 0.55f, end.y - uy * headLen + ux * headLen * 0.55f)
-              val p2 = Offset(end.x - ux * headLen + uy * headLen * 0.55f, end.y - uy * headLen - ux * headLen * 0.55f)
+              val p1 =
+                Offset(
+                  end.x - ux * headLen - uy * headLen * 0.55f,
+                  end.y - uy * headLen + ux * headLen * 0.55f,
+                )
+              val p2 =
+                Offset(
+                  end.x - ux * headLen + uy * headLen * 0.55f,
+                  end.y - uy * headLen - ux * headLen * 0.55f,
+                )
               drawLine(arrowColor, end, p1, strokeWidth = 3.5.dp.toPx(), cap = StrokeCap.Round)
               drawLine(arrowColor, end, p2, strokeWidth = 3.5.dp.toPx(), cap = StrokeCap.Round)
             }
@@ -334,42 +461,42 @@ private fun SlidingBlockView(
   piece: BlockPiece,
   cellSizePx: Float,
   palette: UnblockPalette,
-  isInteractive: Boolean,
+  isDragging: Boolean,
+  dragOverridePx: Float?,
+  releaseSeedPx: Float?,
+  onReleaseSeedConsumed: () -> Unit,
   isHinted: Boolean,
   hintPulse: Float,
   colorblindPatternsEnabled: Boolean,
   extraExitOffsetPx: Float,
-  getSlideBounds: () -> IntRange,
-  onPickup: () -> Unit,
-  onGridTick: () -> Unit,
-  onBlockedBump: () -> Unit,
-  onCommit: (targetRow: Int, targetCol: Int) -> Unit,
 ) {
   val isHorizontal = piece.orientation == Orientation.HORIZONTAL
   val widthCells = if (isHorizontal) piece.length else 1
   val heightCells = if (isHorizontal) 1 else piece.length
 
-  var isDragging by remember { mutableStateOf(false) }
-  var dragOffsetPx by remember { mutableFloatStateOf(0f) }
-  var dragBounds by remember { mutableStateOf(0..0) }
-  var lastTickCell by remember { mutableIntStateOf(if (isHorizontal) piece.col else piece.row) }
-  var bumpSignaled by remember { mutableStateOf(false) }
-
   val targetAxisPos = if (isHorizontal) piece.col else piece.row
-  val animatedBasePx by
-    animateFloatAsState(
-      targetValue = targetAxisPos * cellSizePx,
-      animationSpec = spring(dampingRatio = 0.74f, stiffness = 560f),
-      label = "blockSnap",
-    )
+  val targetPx = targetAxisPos * cellSizePx
+  val animPx = remember { Animatable(targetPx) }
+
+  LaunchedEffect(isDragging, targetPx, cellSizePx) {
+    if (!isDragging) {
+      if (releaseSeedPx != null) {
+        animPx.snapTo(releaseSeedPx)
+        onReleaseSeedConsumed()
+      }
+      if (abs(animPx.value - targetPx) > 0.5f) {
+        animPx.animateTo(
+          targetValue = targetPx,
+          animationSpec = spring(dampingRatio = 0.82f, stiffness = 760f),
+        )
+      } else {
+        animPx.snapTo(targetPx)
+      }
+    }
+  }
 
   val fixedAxisPx = (if (isHorizontal) piece.row else piece.col) * cellSizePx
-  val currentAxisPx =
-    if (isDragging) {
-      targetAxisPos * cellSizePx + dragOffsetPx
-    } else {
-      animatedBasePx + extraExitOffsetPx
-    }
+  val currentAxisPx = (dragOverridePx ?: releaseSeedPx ?: animPx.value) + extraExitOffsetPx
 
   val offsetX = if (isHorizontal) currentAxisPx.roundToInt() else fixedAxisPx.roundToInt()
   val offsetY = if (isHorizontal) fixedAxisPx.roundToInt() else currentAxisPx.roundToInt()
@@ -423,68 +550,11 @@ private fun SlidingBlockView(
         )
         .semantics { contentDescription = blockDescription }
         .testTag(if (piece.isTarget) "target_block" else "blocker_${piece.id}")
-        .pointerInput(piece.id, piece.row, piece.col, isInteractive, cellSizePx) {
-          if (!isInteractive) return@pointerInput
-          detectDragGestures(
-            onDragStart = {
-              dragBounds = getSlideBounds()
-              dragOffsetPx = 0f
-              lastTickCell = targetAxisPos
-              bumpSignaled = false
-              isDragging = true
-              onPickup()
-            },
-            onDragEnd = {
-              val finalCell =
-                ((targetAxisPos * cellSizePx + dragOffsetPx) / cellSizePx)
-                  .roundToInt()
-                  .coerceIn(dragBounds.first, dragBounds.last)
-              isDragging = false
-              dragOffsetPx = 0f
-              if (finalCell != targetAxisPos) {
-                if (isHorizontal) {
-                  onCommit(piece.row, finalCell)
-                } else {
-                  onCommit(finalCell, piece.col)
-                }
-              }
-            },
-            onDragCancel = {
-              isDragging = false
-              dragOffsetPx = 0f
-            },
-            onDrag = { change, dragAmount ->
-              change.consume()
-              val delta = if (isHorizontal) dragAmount.x else dragAmount.y
-              val minOffsetPx = (dragBounds.first - targetAxisPos) * cellSizePx
-              val maxOffsetPx = (dragBounds.last - targetAxisPos) * cellSizePx
-              val rawNext = dragOffsetPx + delta
-
-              if ((rawNext < minOffsetPx - 14f || rawNext > maxOffsetPx + 14f) && !bumpSignaled) {
-                bumpSignaled = true
-                onBlockedBump()
-              } else if (rawNext in (minOffsetPx + 4f)..(maxOffsetPx - 4f)) {
-                bumpSignaled = false
-              }
-
-              dragOffsetPx = rawNext.coerceIn(minOffsetPx, maxOffsetPx)
-              val nearestCell =
-                ((targetAxisPos * cellSizePx + dragOffsetPx) / cellSizePx)
-                  .roundToInt()
-                  .coerceIn(dragBounds.first, dragBounds.last)
-              if (nearestCell != lastTickCell) {
-                lastTickCell = nearestCell
-                onGridTick()
-              }
-            },
-          )
-        }
   ) {
     // Tactile colorblind patterns + Target Block directional chevron emblem
     Canvas(modifier = Modifier.fillMaxSize()) {
       if (colorblindPatternsEnabled) {
         if (piece.isTarget) {
-          // Crisp double-chevron pointing right toward the exit notch
           val cx = size.width * 0.52f
           val cy = size.height * 0.5f
           val s = minOf(size.height, size.width) * 0.17f
@@ -504,7 +574,6 @@ private fun SlidingBlockView(
           drawPath(chev1, color = Color.White.copy(alpha = 0.85f), style = stroke)
           drawPath(chev2, color = Color.White.copy(alpha = 0.85f), style = stroke)
         } else if (isHorizontal) {
-          // Subtle horizontal grain lines
           val lineStroke = 1.6.dp.toPx()
           val insetX = size.width * 0.16f
           for (frac in floatArrayOf(0.32f, 0.5f, 0.68f)) {
@@ -518,7 +587,6 @@ private fun SlidingBlockView(
             )
           }
         } else {
-          // Subtle vertical grain lines
           val lineStroke = 1.6.dp.toPx()
           val insetY = size.height * 0.16f
           for (frac in floatArrayOf(0.32f, 0.5f, 0.68f)) {

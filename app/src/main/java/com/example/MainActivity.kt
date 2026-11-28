@@ -104,7 +104,14 @@ fun UnblockAppRoot(
     repository.userPreferences.collectAsStateWithLifecycle(initialValue = UserPreferences())
   val palette = remember(prefs.selectedThemeId) { GameThemes.byId(prefs.selectedThemeId) }
 
-  LaunchedEffect(prefs.soundEnabled) { soundManager.setEnabled(prefs.soundEnabled) }
+  LaunchedEffect(prefs.soundEnabled) {
+    soundManager.setEnabled(prefs.soundEnabled)
+    if (prefs.soundEnabled) {
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        soundManager.warmUpIfNeeded()
+      }
+    }
+  }
 
   UnblockTheme(palette = palette) {
     val navController = rememberNavController()

@@ -36,8 +36,10 @@ interface SoundPlayer {
 class SoundManager : SoundPlayer {
   private val sampleRate = 22_050
   private val tracks = HashMap<SoundEvent, AudioTrack>(SoundEvent.entries.size)
+  private val audioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
   @Volatile private var enabled: Boolean = true
   @Volatile private var initialized: Boolean = false
+  @Volatile private var released: Boolean = false
   @Volatile var totalAllocatedBytes: Int = 0
     private set
 
@@ -46,9 +48,9 @@ class SoundManager : SoundPlayer {
   }
 
   fun warmUpIfNeeded() {
-    if (initialized) return
+    if (initialized || released) return
     synchronized(this) {
-      if (initialized) return
+      if (initialized || released) return
       var bytesSum = 0
       for (event in SoundEvent.entries) {
         val pcm = synthesizeEventPcm(event)
@@ -61,31 +63,43 @@ class SoundManager : SoundPlayer {
   }
 
   override fun play(event: SoundEvent) {
-    if (!enabled) return
-    if (!initialized) warmUpIfNeeded()
-    val track = tracks[event] ?: return
+    if (!enabled || released || audioExecutor.isShutdown) return
     runCatching {
-      if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-        track.pause()
+      audioExecutor.execute {
+        if (!enabled || released) return@execute
+        if (!initialized) warmUpIfNeeded()
+        val track = tracks[event] ?: return@execute
+        runCatching {
+          if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+            track.pause()
+          }
+          track.stop()
+          track.reloadStaticData()
+          track.setPlaybackHeadPosition(0)
+          track.play()
+        }
       }
-      track.stop()
-      track.reloadStaticData()
-      track.setPlaybackHeadPosition(0)
-      track.play()
     }
   }
 
   override fun release() {
-    synchronized(this) {
-      tracks.values.forEach { track ->
-        runCatching {
-          track.stop()
-          track.release()
+    if (released) return
+    released = true
+    runCatching {
+      audioExecutor.execute {
+        synchronized(this) {
+          tracks.values.forEach { track ->
+            runCatching {
+              track.stop()
+              track.release()
+            }
+          }
+          tracks.clear()
+          initialized = false
         }
       }
-      tracks.clear()
-      initialized = false
     }
+    audioExecutor.shutdown()
   }
 
   internal fun synthesizeEventPcm(event: SoundEvent): ByteArray {
