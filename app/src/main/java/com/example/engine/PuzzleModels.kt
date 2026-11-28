@@ -163,7 +163,7 @@ object BoardRules {
     }
   }
 
-  private const val LANE_CLEARANCE = 0.08f
+  private const val LANE_CLEARANCE = 0.11f
   private const val CONTACT_EPS = 0.02f
 
   /**

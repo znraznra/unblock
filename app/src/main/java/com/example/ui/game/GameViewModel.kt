@@ -196,6 +196,13 @@ class GameViewModel(
       }
   }
 
+  fun onInteractionStarted() {
+    _hapticEvents.tryEmit(SoundEvent.PICKUP)
+    if (_uiState.value.showOnboarding) {
+      dismissOnboarding()
+    }
+  }
+
   fun onPiecePickup() {
     emitFeedback(SoundEvent.PICKUP)
     if (_uiState.value.showOnboarding) {
@@ -212,10 +219,15 @@ class GameViewModel(
   }
 
   fun commitMove(pieceId: Int, targetRow: Int, targetCol: Int) {
-    commitContinuousMove(pieceId, targetRow.toFloat(), targetCol.toFloat())
+    commitContinuousMove(pieceId, targetRow.toFloat(), targetCol.toFloat(), hitObstacle = false)
   }
 
-  fun commitContinuousMove(pieceId: Int, targetRowPos: Float, targetColPos: Float) {
+  fun commitContinuousMove(
+    pieceId: Int,
+    targetRowPos: Float,
+    targetColPos: Float,
+    hitObstacle: Boolean = false,
+  ) {
     val state = _uiState.value
     val puzzle = state.puzzle ?: return
     if (state.isWon || state.isLoading) return
@@ -302,7 +314,8 @@ class GameViewModel(
         }
       }
     } else {
-      emitFeedback(SoundEvent.COMMIT)
+      soundPlayer.play(SoundEvent.COMMIT)
+      _hapticEvents.tryEmit(if (hitObstacle) SoundEvent.BLOCKED else SoundEvent.COMMIT)
       _uiState.update {
         it.copy(
           pieces = updatedPieces,

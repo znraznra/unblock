@@ -62,20 +62,25 @@ class SoundManager : SoundPlayer {
     }
   }
 
+  private val lastPlayedNs = HashMap<SoundEvent, Long>(SoundEvent.entries.size)
+
   override fun play(event: SoundEvent) {
     if (!enabled || released || audioExecutor.isShutdown) return
     runCatching {
       audioExecutor.execute {
         if (!enabled || released) return@execute
+        val nowNs = System.nanoTime()
+        val prevNs = lastPlayedNs[event] ?: 0L
+        if (nowNs - prevNs < 45_000_000L) return@execute
+        lastPlayedNs[event] = nowNs
+
         if (!initialized) warmUpIfNeeded()
         val track = tracks[event] ?: return@execute
         runCatching {
-          if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-            track.pause()
+          if (track.playState != AudioTrack.PLAYSTATE_STOPPED) {
+            track.stop()
           }
-          track.stop()
           track.reloadStaticData()
-          track.setPlaybackHeadPosition(0)
           track.play()
         }
       }
@@ -218,12 +223,7 @@ object TactileHaptics {
         SoundEvent.TICK -> HapticFeedbackConstants.CLOCK_TICK
         SoundEvent.COMMIT -> HapticFeedbackConstants.KEYBOARD_TAP
         SoundEvent.UNDO -> HapticFeedbackConstants.CLOCK_TICK
-        SoundEvent.BLOCKED ->
-          if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            HapticFeedbackConstants.REJECT
-          } else {
-            HapticFeedbackConstants.LONG_PRESS
-          }
+        SoundEvent.BLOCKED -> HapticFeedbackConstants.LONG_PRESS
         SoundEvent.PAR_CHIME,
         SoundEvent.VICTORY ->
           if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
