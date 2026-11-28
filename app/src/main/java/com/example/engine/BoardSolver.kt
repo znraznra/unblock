@@ -18,6 +18,41 @@ object BoardSolver {
   fun solveFirstMove(pieces: List<BlockPiece>, maxStates: Int = 131_072): HintMove? =
     solveInternal(pieces, trackPath = true, maxStates = maxStates)?.firstMove
 
+  fun solveFirstMoveContinuous(pieces: List<BlockPiece>, maxStates: Int = 131_072): HintMove? {
+    val snapped = BoardRules.snapForSolver(pieces)
+    val hint = solveInternal(snapped, trackPath = true, maxStates = maxStates)?.firstMove ?: return null
+    val bounds = BoardRules.computeContinuousBounds(pieces, hint.pieceId)
+    val hintedPiece = pieces.firstOrNull { it.id == hint.pieceId } ?: return hint
+    val targetCoord =
+      if (hintedPiece.orientation == Orientation.HORIZONTAL) hint.toCol.toFloat() else hint.toRow.toFloat()
+    if (targetCoord >= bounds.start - 0.02f && targetCoord <= bounds.endInclusive + 0.02f) {
+      return hint
+    }
+    // Find a fractionally offset piece blocking the lane and suggest clearing it first
+    val snappedById = snapped.associateBy { it.id }
+    val blocker =
+      pieces.firstOrNull { other ->
+        if (other.id == hintedPiece.id) return@firstOrNull false
+        val sp = snappedById[other.id] ?: return@firstOrNull false
+        val curPos = if (other.orientation == Orientation.HORIZONTAL) other.colPos else other.rowPos
+        val snapPos = if (sp.orientation == Orientation.HORIZONTAL) sp.colPos else sp.rowPos
+        if (kotlin.math.abs(curPos - snapPos) <= 0.05f) return@firstOrNull false
+        val otherBounds = BoardRules.computeContinuousBounds(pieces, other.id)
+        snapPos >= otherBounds.start - 0.02f && snapPos <= otherBounds.endInclusive + 0.02f
+      }
+    if (blocker != null) {
+      val sp = snappedById[blocker.id]!!
+      return HintMove(
+        pieceId = blocker.id,
+        fromRow = blocker.row,
+        fromCol = blocker.col,
+        toRow = sp.row,
+        toCol = sp.col,
+      )
+    }
+    return hint
+  }
+
   fun solveFull(pieces: List<BlockPiece>, maxStates: Int = 131_072): SolveResult? =
     solveInternal(pieces, trackPath = true, maxStates = maxStates)
 

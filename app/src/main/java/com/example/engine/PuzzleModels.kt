@@ -71,6 +71,8 @@ data class BlockPiece(
   val row: Int,
   val col: Int,
   val isTarget: Boolean = false,
+  val rowPos: Float = row.toFloat(),
+  val colPos: Float = col.toFloat(),
 )
 
 data class MoveRecord(
@@ -79,6 +81,10 @@ data class MoveRecord(
   val fromCol: Int,
   val toRow: Int,
   val toCol: Int,
+  val fromRowPos: Float = fromRow.toFloat(),
+  val fromColPos: Float = fromCol.toFloat(),
+  val toRowPos: Float = toRow.toFloat(),
+  val toColPos: Float = toCol.toFloat(),
 )
 
 data class HintMove(
@@ -157,6 +163,134 @@ object BoardRules {
     }
   }
 
+  private const val LANE_CLEARANCE = 0.08f
+  private const val CONTACT_EPS = 0.02f
+
+  /**
+   * Computes the inclusive continuous range [minPos, maxPos] in grid cell units along the movable
+   * axis (colPos for HORIZONTAL, rowPos for VERTICAL) without snapping to integer cells.
+   */
+  fun computeContinuousBounds(
+    pieces: List<BlockPiece>,
+    pieceId: Int,
+  ): ClosedFloatingPointRange<Float> {
+    val piece = pieces.firstOrNull { it.id == pieceId } ?: return 0f..0f
+    val maxTrack = (GRID_SIZE - piece.length).toFloat()
+    val curPos = if (piece.orientation == Orientation.HORIZONTAL) piece.colPos else piece.rowPos
+    var minPos = 0f
+    var maxPos = maxTrack
+
+    if (piece.orientation == Orientation.HORIZONTAL) {
+      val rowMin = piece.row.toFloat()
+      val rowMax = (piece.row + 1).toFloat()
+      for (other in pieces) {
+        if (other.id == pieceId) continue
+        if (other.orientation == Orientation.HORIZONTAL) {
+          if (other.row != piece.row) continue
+          val otherEnd = other.colPos + other.length
+          if (otherEnd <= curPos + CONTACT_EPS) {
+            if (otherEnd > minPos) minPos = otherEnd
+          } else if (other.colPos >= curPos + piece.length - CONTACT_EPS) {
+            val bound = other.colPos - piece.length
+            if (bound < maxPos) maxPos = bound
+          }
+        } else {
+          val otherTop = other.rowPos
+          val otherBottom = other.rowPos + other.length
+          if (otherBottom > rowMin + LANE_CLEARANCE && otherTop < rowMax - LANE_CLEARANCE) {
+            val otherColStart = other.colPos
+            val otherColEnd = other.colPos + 1f
+            if (otherColEnd <= curPos + CONTACT_EPS) {
+              if (otherColEnd > minPos) minPos = otherColEnd
+            } else if (otherColStart >= curPos + piece.length - CONTACT_EPS) {
+              val bound = otherColStart - piece.length
+              if (bound < maxPos) maxPos = bound
+            }
+          }
+        }
+      }
+    } else {
+      val colMin = piece.col.toFloat()
+      val colMax = (piece.col + 1).toFloat()
+      for (other in pieces) {
+        if (other.id == pieceId) continue
+        if (other.orientation == Orientation.VERTICAL) {
+          if (other.col != piece.col) continue
+          val otherBottom = other.rowPos + other.length
+          if (otherBottom <= curPos + CONTACT_EPS) {
+            if (otherBottom > minPos) minPos = otherBottom
+          } else if (other.rowPos >= curPos + piece.length - CONTACT_EPS) {
+            val bound = other.rowPos - piece.length
+            if (bound < maxPos) maxPos = bound
+          }
+        } else {
+          val otherLeft = other.colPos
+          val otherRight = other.colPos + other.length
+          if (otherRight > colMin + LANE_CLEARANCE && otherLeft < colMax - LANE_CLEARANCE) {
+            val otherRowStart = other.rowPos
+            val otherRowEnd = other.rowPos + 1f
+            if (otherRowEnd <= curPos + CONTACT_EPS) {
+              if (otherRowEnd > minPos) minPos = otherRowEnd
+            } else if (otherRowStart >= curPos + piece.length - CONTACT_EPS) {
+              val bound = otherRowStart - piece.length
+              if (bound < maxPos) maxPos = bound
+            }
+          }
+        }
+      }
+    }
+
+    val safeMin = minPos.coerceIn(0f, maxTrack).coerceAtMost(curPos)
+    val safeMax = maxPos.coerceIn(0f, maxTrack).coerceAtLeast(curPos)
+    return safeMin..safeMax
+  }
+
+  fun isContinuousMoveValid(
+    pieces: List<BlockPiece>,
+    pieceId: Int,
+    targetRowPos: Float,
+    targetColPos: Float,
+  ): Boolean {
+    val piece = pieces.firstOrNull { it.id == pieceId } ?: return false
+    val bounds = computeContinuousBounds(pieces, pieceId)
+    return if (piece.orientation == Orientation.HORIZONTAL) {
+      kotlin.math.abs(targetRowPos - piece.rowPos) < 0.05f &&
+        targetColPos >= bounds.start - 0.01f &&
+        targetColPos <= bounds.endInclusive + 0.01f
+    } else {
+      kotlin.math.abs(targetColPos - piece.colPos) < 0.05f &&
+        targetRowPos >= bounds.start - 0.01f &&
+        targetRowPos <= bounds.endInclusive + 0.01f
+    }
+  }
+
+  fun applyContinuousMove(
+    pieces: List<BlockPiece>,
+    pieceId: Int,
+    targetRowPos: Float,
+    targetColPos: Float,
+  ): List<BlockPiece> {
+    val piece = pieces.firstOrNull { it.id == pieceId } ?: return pieces
+    val bounds = computeContinuousBounds(pieces, pieceId)
+    return pieces.map { p ->
+      if (p.id != pieceId) {
+        p
+      } else if (piece.orientation == Orientation.HORIZONTAL) {
+        val clampedCol = targetColPos.coerceIn(bounds.start, bounds.endInclusive)
+        p.copy(
+          col = kotlin.math.round(clampedCol).toInt().coerceIn(0, GRID_SIZE - p.length),
+          colPos = clampedCol,
+        )
+      } else {
+        val clampedRow = targetRowPos.coerceIn(bounds.start, bounds.endInclusive)
+        p.copy(
+          row = kotlin.math.round(clampedRow).toInt().coerceIn(0, GRID_SIZE - p.length),
+          rowPos = clampedRow,
+        )
+      }
+    }
+  }
+
   fun isMoveValid(
     pieces: List<BlockPiece>,
     pieceId: Int,
@@ -164,11 +298,15 @@ object BoardRules {
     targetCol: Int,
   ): Boolean {
     val piece = pieces.firstOrNull { it.id == pieceId } ?: return false
-    val bounds = computeSlideBounds(pieces, pieceId)
+    val bounds = computeContinuousBounds(pieces, pieceId)
     return if (piece.orientation == Orientation.HORIZONTAL) {
-      targetRow == piece.row && targetCol in bounds
+      targetRow == piece.row &&
+        targetCol.toFloat() >= bounds.start - 0.01f &&
+        targetCol.toFloat() <= bounds.endInclusive + 0.01f
     } else {
-      targetCol == piece.col && targetRow in bounds
+      targetCol == piece.col &&
+        targetRow.toFloat() >= bounds.start - 0.01f &&
+        targetRow.toFloat() <= bounds.endInclusive + 0.01f
     }
   }
 
@@ -181,7 +319,12 @@ object BoardRules {
     if (!isMoveValid(pieces, pieceId, targetRow, targetCol)) return pieces
     return pieces.map { piece ->
       if (piece.id == pieceId) {
-        piece.copy(row = targetRow, col = targetCol)
+        piece.copy(
+          row = targetRow,
+          col = targetCol,
+          rowPos = targetRow.toFloat(),
+          colPos = targetCol.toFloat(),
+        )
       } else {
         piece
       }
@@ -192,7 +335,60 @@ object BoardRules {
     val target = pieces.firstOrNull { it.isTarget } ?: return false
     return target.orientation == Orientation.HORIZONTAL &&
       target.row == EXIT_ROW &&
-      target.col == EXIT_COL
+      target.colPos >= EXIT_COL - 0.12f
+  }
+
+  /**
+   * Produces a valid non-overlapping integer-grid snapshot from continuous piece positions so the
+   * allocation-light bitmask BFS solver can compute a tactical hint from any free-slid board state.
+   */
+  fun snapForSolver(pieces: List<BlockPiece>): List<BlockPiece> {
+    val snapped = pieces.associateBy { it.id }.toMutableMap()
+    val occupied = Array(GRID_SIZE) { BooleanArray(GRID_SIZE) }
+
+    // Sort so pieces closest to integer positions or on shorter slacks claim their nearest cell first
+    val ordered =
+      pieces.sortedBy { p ->
+        val pos = if (p.orientation == Orientation.HORIZONTAL) p.colPos else p.rowPos
+        kotlin.math.abs(pos - kotlin.math.round(pos))
+      }
+
+    for (p in ordered) {
+      val pos = if (p.orientation == Orientation.HORIZONTAL) p.colPos else p.rowPos
+      val maxStart = GRID_SIZE - p.length
+      val preferred = kotlin.math.round(pos).toInt().coerceIn(0, maxStart)
+      var chosen = preferred
+
+      fun fits(start: Int): Boolean {
+        if (start !in 0..maxStart) return false
+        for (d in 0 until p.length) {
+          val r = if (p.orientation == Orientation.HORIZONTAL) p.row else start + d
+          val c = if (p.orientation == Orientation.HORIZONTAL) start + d else p.col
+          if (occupied[r][c]) return false
+        }
+        return true
+      }
+
+      if (!fits(preferred)) {
+        val candidates = (0..maxStart).filter(::fits).sortedBy { kotlin.math.abs(it - pos) }
+        chosen = candidates.firstOrNull() ?: preferred
+      }
+
+      for (d in 0 until p.length) {
+        val r = if (p.orientation == Orientation.HORIZONTAL) p.row else chosen + d
+        val c = if (p.orientation == Orientation.HORIZONTAL) chosen + d else p.col
+        occupied[r][c] = true
+      }
+
+      snapped[p.id] =
+        if (p.orientation == Orientation.HORIZONTAL) {
+          p.copy(col = chosen, colPos = chosen.toFloat())
+        } else {
+          p.copy(row = chosen, rowPos = chosen.toFloat())
+        }
+    }
+
+    return pieces.map { snapped[it.id] ?: it }
   }
 
   fun validateLayout(pieces: List<BlockPiece>): Boolean {

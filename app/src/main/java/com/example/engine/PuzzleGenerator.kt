@@ -293,7 +293,15 @@ object PuzzleGenerator {
           rng.nextInt(GRID_SIZE)
         }
 
-      val replacement = targetPiece.copy(orientation = orient, length = len, row = row, col = col)
+      val replacement =
+        targetPiece.copy(
+          orientation = orient,
+          length = len,
+          row = row,
+          col = col,
+          rowPos = row.toFloat(),
+          colPos = col.toFloat(),
+        )
       if ((mask and pieceMask(replacement)) == 0L) {
         val next = pieces.toMutableList()
         next[idx] = replacement

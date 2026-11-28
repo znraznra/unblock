@@ -212,25 +212,40 @@ class GameViewModel(
   }
 
   fun commitMove(pieceId: Int, targetRow: Int, targetCol: Int) {
+    commitContinuousMove(pieceId, targetRow.toFloat(), targetCol.toFloat())
+  }
+
+  fun commitContinuousMove(pieceId: Int, targetRowPos: Float, targetColPos: Float) {
     val state = _uiState.value
     val puzzle = state.puzzle ?: return
     if (state.isWon || state.isLoading) return
 
     val piece = state.pieces.firstOrNull { it.id == pieceId } ?: return
-    if (piece.row == targetRow && piece.col == targetCol) return
-    if (!BoardRules.isMoveValid(state.pieces, pieceId, targetRow, targetCol)) {
+    if (
+      kotlin.math.abs(piece.rowPos - targetRowPos) < 0.03f &&
+        kotlin.math.abs(piece.colPos - targetColPos) < 0.03f
+    ) {
+      return
+    }
+    if (!BoardRules.isContinuousMoveValid(state.pieces, pieceId, targetRowPos, targetColPos)) {
       emitFeedback(SoundEvent.BLOCKED)
       return
     }
 
-    val updatedPieces = BoardRules.applyMove(state.pieces, pieceId, targetRow, targetCol)
+    val updatedPieces =
+      BoardRules.applyContinuousMove(state.pieces, pieceId, targetRowPos, targetColPos)
+    val movedPiece = updatedPieces.firstOrNull { it.id == pieceId } ?: return
     moveHistory.add(
       MoveRecord(
         pieceId = pieceId,
         fromRow = piece.row,
         fromCol = piece.col,
-        toRow = targetRow,
-        toCol = targetCol,
+        toRow = movedPiece.row,
+        toCol = movedPiece.col,
+        fromRowPos = piece.rowPos,
+        fromColPos = piece.colPos,
+        toRowPos = movedPiece.rowPos,
+        toColPos = movedPiece.colPos,
       )
     )
     val nextMoveCount = state.moveCount + 1
@@ -305,7 +320,16 @@ class GameViewModel(
     val last = moveHistory.removeAt(moveHistory.lastIndex)
     val reverted =
       state.pieces.map { p ->
-        if (p.id == last.pieceId) p.copy(row = last.fromRow, col = last.fromCol) else p
+        if (p.id == last.pieceId) {
+          p.copy(
+            row = last.fromRow,
+            col = last.fromCol,
+            rowPos = last.fromRowPos,
+            colPos = last.fromColPos,
+          )
+        } else {
+          p
+        }
       }
     val nextUndos = state.undosRemaining - 1
     emitFeedback(SoundEvent.UNDO)
@@ -352,7 +376,7 @@ class GameViewModel(
     hintJob =
       viewModelScope.launch {
         val hint =
-          withContext(computeDispatcher) { BoardSolver.solveFirstMove(state.pieces) }
+          withContext(computeDispatcher) { BoardSolver.solveFirstMoveContinuous(state.pieces) }
         if (hint != null) {
           emitFeedback(SoundEvent.PICKUP)
           _uiState.update {

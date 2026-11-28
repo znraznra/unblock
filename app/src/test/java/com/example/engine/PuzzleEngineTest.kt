@@ -89,7 +89,12 @@ class PuzzleEngineTest {
       val hint = BoardSolver.solveFirstMove(current)
       assertNotNull("Hint should exist before puzzle is solved", hint)
       hint!!
-      assertTrue(BoardRules.isMoveValid(current, hint.pieceId, hint.toRow, hint.toCol))
+      val bounds = BoardRules.computeContinuousBounds(current, hint.pieceId)
+      val movedPiece = current.firstOrNull { it.id == hint.pieceId }
+      assertTrue(
+        "Invalid hint=$hint for piece=$movedPiece bounds=$bounds slideBounds=${BoardRules.computeSlideBounds(current, hint.pieceId)}",
+        BoardRules.isMoveValid(current, hint.pieceId, hint.toRow, hint.toCol),
+      )
       current = BoardRules.applyMove(current, hint.pieceId, hint.toRow, hint.toCol)
       stepsTaken++
     }
@@ -110,5 +115,30 @@ class PuzzleEngineTest {
     val broken = listOf("2026-11-25", "2026-11-24", "2026-11-23")
     assertEquals(0, CalendarUtils.calculateCurrentStreak(broken, today))
     assertEquals(3, CalendarUtils.calculateBestStreak(broken))
+  }
+
+  @Test
+  fun `continuous sliding rests at fractional coordinates without snapping and preserves collisions and hints`() {
+    val pieces =
+      listOf(
+        BlockPiece(0, Orientation.HORIZONTAL, 2, row = 2, col = 0, isTarget = true),
+        BlockPiece(1, Orientation.VERTICAL, 2, row = 1, col = 3),
+      )
+
+    // Slide target block to fractional colPos = 0.63f (never snaps to 1.0f or 0.0f)
+    val moved = BoardRules.applyContinuousMove(pieces, 0, targetRowPos = 2f, targetColPos = 0.63f)
+    assertEquals(0.63f, moved[0].colPos, 0.001f)
+
+    // Vertical piece 1 can still slide smoothly to fractional rowPos = 2.45f because col 3 is clear
+    val clearedPartial = BoardRules.applyContinuousMove(moved, 1, targetRowPos = 2.45f, targetColPos = 3f)
+    assertEquals(2.45f, clearedPartial[1].rowPos, 0.001f)
+
+    // Because piece 1 at rowPos = 2.45f still overlaps row 2 [2..3], target remains blocked before col 3
+    val blockedBounds = BoardRules.computeContinuousBounds(clearedPartial, 0)
+    assertEquals(1.0f, blockedBounds.endInclusive, 0.01f)
+
+    // Continuous Ghost Hint stays solvable and valid from fractional positions
+    val hint = BoardSolver.solveFirstMoveContinuous(clearedPartial)
+    assertNotNull(hint)
   }
 }

@@ -130,7 +130,7 @@ fun GameScreen(
                 onPiecePickup = viewModel::onPiecePickup,
                 onGridCellTick = viewModel::onGridCellTick,
                 onBlockedBump = viewModel::onBlockedBump,
-                onCommitMove = viewModel::commitMove,
+                onCommitMove = viewModel::commitContinuousMove,
                 modifier = Modifier.padding(8.dp),
               )
             }
@@ -195,7 +195,7 @@ fun GameScreen(
                 onPiecePickup = viewModel::onPiecePickup,
                 onGridCellTick = viewModel::onGridCellTick,
                 onBlockedBump = viewModel::onBlockedBump,
-                onCommitMove = viewModel::commitMove,
+                onCommitMove = viewModel::commitContinuousMove,
                 modifier = Modifier.widthIn(max = 460.dp),
               )
             }

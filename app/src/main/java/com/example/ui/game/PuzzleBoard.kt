@@ -1,12 +1,13 @@
 package com.example.ui.game
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationEndReason
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.rounded.SwipeRight
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -33,6 +35,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,7 +73,8 @@ import com.example.ui.theme.LocalUnblockPalette
 import com.example.ui.theme.UnblockPalette
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.math.sign
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 @Composable
 fun PuzzleBoard(
@@ -83,34 +87,53 @@ fun PuzzleBoard(
   onPiecePickup: () -> Unit,
   onGridCellTick: () -> Unit,
   onBlockedBump: () -> Unit,
-  onCommitMove: (pieceId: Int, targetRow: Int, targetCol: Int) -> Unit,
+  onCommitMove: (pieceId: Int, targetRowPos: Float, targetColPos: Float) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val palette = LocalUnblockPalette.current
-  val currentPieces by rememberUpdatedState(pieces)
   val currentIsWon by rememberUpdatedState(isWon)
   val currentOnPickup by rememberUpdatedState(onPiecePickup)
   val currentOnTick by rememberUpdatedState(onGridCellTick)
   val currentOnBlocked by rememberUpdatedState(onBlockedBump)
   val currentOnCommit by rememberUpdatedState(onCommitMove)
   val density = LocalDensity.current
+  val glideScope = rememberCoroutineScope()
+
+  // Local immediate board snapshot keeps rapid sequential drags/flicks 100% consistent
+  var workingPieces by remember(boardGeneration) { mutableStateOf(pieces) }
 
   val exitSlideOut = remember(boardGeneration) { Animatable(0f) }
   LaunchedEffect(isWon, boardGeneration) {
     if (isWon) {
       exitSlideOut.animateTo(
         targetValue = 2.4f,
-        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
       )
     } else {
       exitSlideOut.snapTo(0f)
     }
   }
 
-  // Stationary board-level drag state to prevent moving-offset coordinate feedback jitter
-  var activeDragPieceId by remember(boardGeneration) { mutableStateOf<Int?>(null) }
-  var activeDragPx by remember(boardGeneration) { mutableFloatStateOf(0f) }
+  // Stationary board-level continuous drag & inertial glide state (no grid snapping, no rebounds)
+  var activeMovingPieceId by remember(boardGeneration) { mutableStateOf<Int?>(null) }
+  var activeMovingPx by remember(boardGeneration) { mutableFloatStateOf(0f) }
+  var glideJob by remember(boardGeneration) { mutableStateOf<Job?>(null) }
   val releaseSeedPx = remember(boardGeneration) { mutableStateMapOf<Int, Float>() }
+
+  LaunchedEffect(pieces, boardGeneration) {
+    if (workingPieces != pieces) {
+      glideJob?.cancel()
+      glideJob = null
+      activeMovingPieceId = null
+      workingPieces = pieces
+    }
+  }
+
+  DisposableEffect(boardGeneration) {
+    onDispose {
+      glideJob?.cancel()
+    }
+  }
 
   BoxWithConstraints(
     modifier =
@@ -213,49 +236,81 @@ fun PuzzleBoard(
         }
       }
 
-      // Stationary inner 6x6 grid container handling all piece touch/flick gestures cleanly
+      // Stationary inner 6x6 grid container handling free continuous drag + zero-rebound inertia
       Box(
         modifier =
           Modifier.padding(framePaddingDp)
             .size(gridSizeDp)
             .pointerInput(boardGeneration, cellSizePx) {
               if (cellSizePx <= 0f) return@pointerInput
-              val flickVelocityThreshold = cellSizePx * 4.5f
-              val minDragSlopPx = 3f
+              val glideVelocityThreshold = cellSizePx * 0.9f
+              val minDragSlopPx = 2f
+
+              fun finalizeMove(piece: BlockPiece, finalPx: Float) {
+                val finalPos = finalPx / cellSizePx
+                val isHoriz = piece.orientation == Orientation.HORIZONTAL
+                val startPos = if (isHoriz) piece.colPos else piece.rowPos
+                val targetRowPos = if (isHoriz) piece.rowPos else finalPos
+                val targetColPos = if (isHoriz) finalPos else piece.colPos
+
+                releaseSeedPx[piece.id] = finalPx
+                if (abs(finalPos - startPos) >= 0.03f) {
+                  workingPieces =
+                    BoardRules.applyContinuousMove(
+                      workingPieces,
+                      piece.id,
+                      targetRowPos,
+                      targetColPos,
+                    )
+                  currentOnCommit(piece.id, targetRowPos, targetColPos)
+                }
+                activeMovingPieceId = null
+              }
 
               awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 if (currentIsWon) return@awaitEachGesture
 
+                // If another piece was still gliding, stop it cleanly where it is right now
+                val ongoingGlide = glideJob
+                val prevId = activeMovingPieceId
+                if (ongoingGlide != null && ongoingGlide.isActive && prevId != null) {
+                  ongoingGlide.cancel()
+                  glideJob = null
+                  workingPieces.firstOrNull { it.id == prevId }?.let { prevPiece ->
+                    finalizeMove(prevPiece, activeMovingPx)
+                  }
+                }
+
                 val hitCol = down.position.x / cellSizePx
                 val hitRow = down.position.y / cellSizePx
                 val piece =
-                  currentPieces.firstOrNull { p ->
+                  workingPieces.firstOrNull { p ->
                     val w = if (p.orientation == Orientation.HORIZONTAL) p.length.toFloat() else 1f
                     val h = if (p.orientation == Orientation.VERTICAL) p.length.toFloat() else 1f
-                    hitCol >= p.col - 0.08f &&
-                      hitCol <= p.col + w + 0.08f &&
-                      hitRow >= p.row - 0.08f &&
-                      hitRow <= p.row + h + 0.08f
+                    hitCol >= p.colPos - 0.1f &&
+                      hitCol <= p.colPos + w + 0.1f &&
+                      hitRow >= p.rowPos - 0.1f &&
+                      hitRow <= p.rowPos + h + 0.1f
                   } ?: return@awaitEachGesture
 
                 val isHoriz = piece.orientation == Orientation.HORIZONTAL
-                val startCell = if (isHoriz) piece.col else piece.row
-                val startPx = startCell * cellSizePx
-                val dragBounds = BoardRules.computeSlideBounds(currentPieces, piece.id)
-                val minPx = dragBounds.first * cellSizePx
-                val maxPx = dragBounds.last * cellSizePx
+                val startPos = if (isHoriz) piece.colPos else piece.rowPos
+                val startPx = startPos * cellSizePx
+                val dragBounds = BoardRules.computeContinuousBounds(workingPieces, piece.id)
+                val minPx = dragBounds.start * cellSizePx
+                val maxPx = dragBounds.endInclusive * cellSizePx
 
                 val velocityTracker = VelocityTracker()
                 velocityTracker.addPosition(down.uptimeMillis, down.position)
 
                 var clampedPx = startPx
-                var lastTickCell = startCell
+                var lastTickCell = startPos.roundToInt()
                 var bumpSignaled = false
                 var pickedUp = false
 
-                activeDragPieceId = piece.id
-                activeDragPx = startPx
+                activeMovingPieceId = piece.id
+                activeMovingPx = startPx
 
                 while (true) {
                   val event = awaitPointerEvent()
@@ -281,7 +336,7 @@ fun PuzzleBoard(
                   change.consume()
 
                   val rawPx = startPx + deltaFromDown
-                  if ((rawPx < minPx - 14f || rawPx > maxPx + 14f) && !bumpSignaled) {
+                  if ((rawPx < minPx - 10f || rawPx > maxPx + 10f) && !bumpSignaled) {
                     bumpSignaled = true
                     currentOnBlocked()
                   } else if (rawPx in (minPx + 4f)..(maxPx - 4f)) {
@@ -289,52 +344,77 @@ fun PuzzleBoard(
                   }
 
                   clampedPx = rawPx.coerceIn(minPx, maxPx)
-                  activeDragPx = clampedPx
+                  activeMovingPx = clampedPx
 
-                  val nearestCell =
-                    (clampedPx / cellSizePx)
-                      .roundToInt()
-                      .coerceIn(dragBounds.first, dragBounds.last)
+                  val nearestCell = (clampedPx / cellSizePx).roundToInt()
                   if (nearestCell != lastTickCell) {
                     lastTickCell = nearestCell
                     currentOnTick()
                   }
+
+                  // Immediate exit trigger if user slides target block straight to the exit notch
+                  if (piece.isTarget && (clampedPx / cellSizePx) >= EXIT_COL - 0.12f) {
+                    break
+                  }
                 }
 
-                // Compute smooth flick-aware snap target
+                // Target reached the exit notch during drag
+                if (piece.isTarget && (clampedPx / cellSizePx) >= EXIT_COL - 0.12f) {
+                  finalizeMove(piece, EXIT_COL * cellSizePx)
+                  return@awaitEachGesture
+                }
+
                 val velocity = velocityTracker.calculateVelocity()
                 val axisVelocity = if (isHoriz) velocity.x else velocity.y
-                val projectedPx = (clampedPx + axisVelocity * 0.08f).coerceIn(minPx, maxPx)
-                var finalCell =
-                  (projectedPx / cellSizePx)
-                    .roundToInt()
-                    .coerceIn(dragBounds.first, dragBounds.last)
 
-                // Support quick short flicks: fast swipe advances at least 1 cell in flick direction
-                if (finalCell == startCell && abs(axisVelocity) > flickVelocityThreshold) {
-                  val step = sign(axisVelocity).toInt()
-                  finalCell = (startCell + step).coerceIn(dragBounds.first, dragBounds.last)
-                }
+                // Smooth exponential friction glide on flick, clamped strictly with zero bounce/rebound
+                val canGlide =
+                  abs(axisVelocity) > glideVelocityThreshold &&
+                    ((axisVelocity > 0f && clampedPx < maxPx - 0.5f) ||
+                      (axisVelocity < 0f && clampedPx > minPx + 0.5f))
 
-                // Seed the block's animatable from exact finger release px so zero snap-back occurs
-                if (abs(clampedPx - startPx) > 0.5f) {
-                  releaseSeedPx[piece.id] = clampedPx
-                }
-                activeDragPieceId = null
-
-                if (finalCell != startCell) {
-                  if (isHoriz) {
-                    currentOnCommit(piece.id, piece.row, finalCell)
-                  } else {
-                    currentOnCommit(piece.id, finalCell, piece.col)
-                  }
+                if (canGlide) {
+                  val initialPx = clampedPx
+                  var glideTickCell = (initialPx / cellSizePx).roundToInt()
+                  glideJob =
+                    glideScope.launch {
+                      val decayAnim = Animatable(initialPx)
+                      decayAnim.updateBounds(lowerBound = minPx, upperBound = maxPx)
+                      val endResult =
+                        decayAnim.animateDecay(
+                          initialVelocity = axisVelocity,
+                          animationSpec =
+                            exponentialDecay(
+                              frictionMultiplier = 1.9f,
+                              absVelocityThreshold = 10f,
+                            ),
+                        ) {
+                          activeMovingPx = value
+                          val cCell = (value / cellSizePx).roundToInt()
+                          if (cCell != glideTickCell) {
+                            glideTickCell = cCell
+                            currentOnTick()
+                          }
+                        }
+                      val settledPx = decayAnim.value.coerceIn(minPx, maxPx)
+                      if (
+                        endResult.endReason == AnimationEndReason.BoundReached &&
+                          abs(endResult.endState.velocity) > cellSizePx * 1.5f
+                      ) {
+                        currentOnBlocked()
+                      }
+                      finalizeMove(piece, settledPx)
+                    }
+                } else {
+                  // Stop cleanly right where the finger released — no grid snap, no rebound
+                  finalizeMove(piece, clampedPx)
                 }
               }
             }
       ) {
         // Ghost Hint target silhouette
         if (activeHint != null) {
-          val hintedPiece = pieces.firstOrNull { it.id == activeHint.pieceId }
+          val hintedPiece = workingPieces.firstOrNull { it.id == activeHint.pieceId }
           if (hintedPiece != null) {
             val ghostPad = 3.dp
             val ghostWidth =
@@ -366,9 +446,9 @@ fun PuzzleBoard(
         }
 
         // Sliding Pieces
-        pieces.forEach { piece ->
+        workingPieces.forEach { piece ->
           key(piece.id, boardGeneration) {
-            val isDraggingThis = activeDragPieceId == piece.id
+            val isMovingThis = activeMovingPieceId == piece.id
             val isHinted = activeHint?.pieceId == piece.id
             val extraExitOffsetPx =
               if (piece.isTarget && isWon) exitSlideOut.value * cellSizePx else 0f
@@ -377,8 +457,8 @@ fun PuzzleBoard(
               piece = piece,
               cellSizePx = cellSizePx,
               palette = palette,
-              isDragging = isDraggingThis,
-              dragOverridePx = if (isDraggingThis) activeDragPx else null,
+              isDragging = isMovingThis,
+              dragOverridePx = if (isMovingThis) activeMovingPx else null,
               releaseSeedPx = releaseSeedPx[piece.id],
               onReleaseSeedConsumed = { releaseSeedPx.remove(piece.id) },
               isHinted = isHinted,
@@ -391,7 +471,7 @@ fun PuzzleBoard(
 
         // Directional arrow overlay for Ghost Hint
         if (activeHint != null) {
-          val hintedPiece = pieces.firstOrNull { it.id == activeHint.pieceId }
+          val hintedPiece = workingPieces.firstOrNull { it.id == activeHint.pieceId }
           if (hintedPiece != null) {
             Canvas(modifier = Modifier.fillMaxSize()) {
               val halfW =
@@ -404,8 +484,8 @@ fun PuzzleBoard(
                   0.5f
               val start =
                 Offset(
-                  activeHint.fromCol * cellSizePx + halfW,
-                  activeHint.fromRow * cellSizePx + halfH,
+                  hintedPiece.colPos * cellSizePx + halfW,
+                  hintedPiece.rowPos * cellSizePx + halfH,
                 )
               val end =
                 Offset(
@@ -446,7 +526,7 @@ fun PuzzleBoard(
         // Zero-text Level 1 animated gesture tutorial overlay
         if (showOnboarding && !isWon) {
           LevelOneGestureOverlay(
-            pieces = pieces,
+            pieces = workingPieces,
             cellSizeDp = cellSizeDp,
             palette = palette,
           )
@@ -474,7 +554,7 @@ private fun SlidingBlockView(
   val widthCells = if (isHorizontal) piece.length else 1
   val heightCells = if (isHorizontal) 1 else piece.length
 
-  val targetAxisPos = if (isHorizontal) piece.col else piece.row
+  val targetAxisPos = if (isHorizontal) piece.colPos else piece.rowPos
   val targetPx = targetAxisPos * cellSizePx
   val animPx = remember { Animatable(targetPx) }
 
@@ -485,9 +565,10 @@ private fun SlidingBlockView(
         onReleaseSeedConsumed()
       }
       if (abs(animPx.value - targetPx) > 0.5f) {
+        // Monotonic ease-out tween for undo/external position changes — zero overshoot/rebound
         animPx.animateTo(
           targetValue = targetPx,
-          animationSpec = spring(dampingRatio = 0.82f, stiffness = 760f),
+          animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         )
       } else {
         animPx.snapTo(targetPx)
@@ -495,7 +576,7 @@ private fun SlidingBlockView(
     }
   }
 
-  val fixedAxisPx = (if (isHorizontal) piece.row else piece.col) * cellSizePx
+  val fixedAxisPx = (if (isHorizontal) piece.rowPos else piece.colPos) * cellSizePx
   val currentAxisPx = (dragOverridePx ?: releaseSeedPx ?: animPx.value) + extraExitOffsetPx
 
   val offsetX = if (isHorizontal) currentAxisPx.roundToInt() else fixedAxisPx.roundToInt()
@@ -616,7 +697,7 @@ private fun LevelOneGestureOverlay(
   palette: UnblockPalette,
 ) {
   val target = pieces.firstOrNull { it.isTarget } ?: return
-  val firstHint = remember(pieces) { com.example.engine.BoardSolver.solveFirstMove(pieces) }
+  val firstHint = remember(pieces) { com.example.engine.BoardSolver.solveFirstMoveContinuous(pieces) }
   val transition = rememberInfiniteTransition(label = "onboarding")
   val slideFraction by
     transition.animateFloat(
