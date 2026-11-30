@@ -56,6 +56,440 @@ object BoardSolver {
   fun solveFull(pieces: List<BlockPiece>, maxStates: Int = 131_072): SolveResult? =
     solveInternal(pieces, trackPath = true, maxStates = maxStates)
 
+  /**
+   * Runs a bounded zero-boxing BFS plus guided non-backtracking walks starting from a solved/goal
+   * configuration to discover multiple diverse, guaranteed-solvable board states where the target
+   * block is locked behind multi-stage blockers.
+   */
+  fun mineDeepCandidates(
+    goalPieces: List<BlockPiece>,
+    seed: Long,
+    minDepth: Int,
+    maxStates: Int = 20_480,
+    maxResults: Int = 10,
+  ): List<List<BlockPiece>> {
+    val n = goalPieces.size
+    if (n == 0 || n > 20) return emptyList()
+    val targetIdx = goalPieces.indexOfFirst { it.isTarget }
+    if (targetIdx < 0) return emptyList()
+
+    val isHoriz = BooleanArray(n)
+    val lengths = IntArray(n)
+    val fixedCoord = IntArray(n)
+
+    var initialState = 0L
+    for (i in 0 until n) {
+      val p = goalPieces[i]
+      isHoriz[i] = p.orientation == Orientation.HORIZONTAL
+      lengths[i] = p.length
+      fixedCoord[i] = if (isHoriz[i]) p.row else p.col
+      val pos = if (isHoriz[i]) p.col else p.row
+      initialState = initialState or (pos.toLong() shl (i * 3))
+    }
+
+    var queueCap = 4096
+    var queue = LongArray(queueCap)
+    var depths = IntArray(queueCap)
+    val hashTable = PrimitiveLongSet(initialCapacity = 8192)
+    hashTable.add(initialState)
+
+    var head = 0
+    var tail = 1
+    queue[0] = initialState
+    depths[0] = 0
+
+    val posBuf = IntArray(n)
+
+    // Keep top-scoring states across BFS and deep walks
+    val topCap = (maxResults * 3).coerceAtLeast(24)
+    val topStates = LongArray(topCap)
+    val topScores = IntArray(topCap) { Int.MIN_VALUE }
+    var topCount = 0
+
+    fun recordCandidate(state: Long, score: Int) {
+      for (k in 0 until topCount) {
+        if (topStates[k] == state) return
+      }
+      if (topCount < topCap) {
+        topStates[topCount] = state
+        topScores[topCount] = score
+        topCount++
+      } else {
+        var worstIdx = 0
+        var worstScore = topScores[0]
+        for (k in 1 until topCount) {
+          if (topScores[k] < worstScore) {
+            worstScore = topScores[k]
+            worstIdx = k
+          }
+        }
+        if (score > worstScore) {
+          topStates[worstIdx] = state
+          topScores[worstIdx] = score
+        }
+      }
+    }
+
+    fun buildMask(state: Long): Long {
+      var boardMask = 0L
+      for (i in 0 until n) {
+        val pos = ((state ushr (i * 3)) and 0x7L).toInt()
+        posBuf[i] = pos
+        val len = lengths[i]
+        val fixed = fixedCoord[i]
+        if (isHoriz[i]) {
+          val rowBase = fixed * GRID_SIZE
+          for (d in 0 until len) {
+            boardMask = boardMask or (1L shl (rowBase + pos + d))
+          }
+        } else {
+          for (d in 0 until len) {
+            boardMask = boardMask or (1L shl ((pos + d) * GRID_SIZE + fixed))
+          }
+        }
+      }
+      return boardMask
+    }
+
+    fun scoreState(targetCol: Int, boardMask: Long, depth: Int): Int {
+      var row2Blockers = 0
+      val rowBase = EXIT_ROW * GRID_SIZE
+      for (c in (targetCol + 2) until GRID_SIZE) {
+        if ((boardMask and (1L shl (rowBase + c))) != 0L) row2Blockers++
+      }
+      if (row2Blockers == 0) return -1
+      return depth * 4 + row2Blockers * 9 + (3 - targetCol) * 2 +
+        (if (depth >= minDepth) 12 else 0)
+    }
+
+    // Pass 1: Explore reachable component from goalPieces to discover all reachable exit configurations
+    while (head < tail) {
+      val state = queue[head]
+      val depth = depths[head]
+      val boardMask = buildMask(state)
+
+      for (i in 0 until n) {
+        val curPos = posBuf[i]
+        val len = lengths[i]
+        val fixed = fixedCoord[i]
+        val horiz = isHoriz[i]
+        val shift = i * 3
+        val baseState = state and (0x7L shl shift).inv()
+
+        var np = curPos - 1
+        while (np >= 0) {
+          val bit = if (horiz) 1L shl (fixed * GRID_SIZE + np) else 1L shl (np * GRID_SIZE + fixed)
+          if ((boardMask and bit) != 0L) break
+          val nextState = baseState or (np.toLong() shl shift)
+          if (hashTable.add(nextState)) {
+            if (tail >= maxStates) break
+            if (tail == queueCap) {
+              val newCap = minOf(queueCap * 2, maxStates)
+              queue = queue.copyOf(newCap)
+              depths = depths.copyOf(newCap)
+              queueCap = newCap
+            }
+            queue[tail] = nextState
+            depths[tail] = depth + 1
+            tail++
+          }
+          np--
+        }
+        if (tail >= maxStates) break
+
+        np = curPos + 1
+        while (np + len <= GRID_SIZE) {
+          val bit =
+            if (horiz) {
+              1L shl (fixed * GRID_SIZE + np + len - 1)
+            } else {
+              1L shl ((np + len - 1) * GRID_SIZE + fixed)
+            }
+          if ((boardMask and bit) != 0L) break
+          val nextState = baseState or (np.toLong() shl shift)
+          if (hashTable.add(nextState)) {
+            if (tail >= maxStates) break
+            if (tail == queueCap) {
+              val newCap = minOf(queueCap * 2, maxStates)
+              queue = queue.copyOf(newCap)
+              depths = depths.copyOf(newCap)
+              queueCap = newCap
+            }
+            queue[tail] = nextState
+            depths[tail] = depth + 1
+            tail++
+          }
+          np++
+        }
+        if (tail >= maxStates) break
+      }
+      if (tail >= maxStates) break
+      head++
+    }
+
+    // Pass 2: Seed a multi-source BFS at depth=0 with strided exit states from Pass 1.
+    // Keeping goalSeedCap modest prevents depth-1 expansion from exhausting maxStates immediately.
+    val exitIndices = IntArray(minOf(tail, 2048))
+    var exitCount = 0
+    for (idx in 0 until tail) {
+      val s = queue[idx]
+      val tc = ((s ushr (targetIdx * 3)) and 0x7L).toInt()
+      if (tc == EXIT_COL) {
+        exitIndices[exitCount++] = idx
+        if (exitCount >= exitIndices.size) break
+      }
+    }
+    val goalSeedCap = minOf(maxOf(16, maxStates / 256), 48)
+    var q2Cap = maxOf(4096, goalSeedCap * 4)
+    var q2 = LongArray(q2Cap)
+    var d2 = IntArray(q2Cap)
+    val ht2 = PrimitiveLongSet(initialCapacity = 8192)
+    var t2 = 0
+    if (exitCount > 0) {
+      val stride = maxOf(1, exitCount / goalSeedCap)
+      var k = 0
+      while (k < exitCount && t2 < goalSeedCap) {
+        val s = queue[exitIndices[k]]
+        if (ht2.add(s)) {
+          q2[t2] = s
+          d2[t2] = 0
+          t2++
+        }
+        k += stride
+      }
+    }
+
+    var h2 = 0
+    while (h2 < t2) {
+      val state = q2[h2]
+      val depth = d2[h2]
+      val boardMask = buildMask(state)
+      val targetCol = posBuf[targetIdx]
+
+      if (targetCol < EXIT_COL && depth >= 5) {
+        val sc = scoreState(targetCol, boardMask, depth)
+        if (sc > 0) recordCandidate(state, sc)
+      }
+
+      for (i in 0 until n) {
+        val curPos = posBuf[i]
+        val len = lengths[i]
+        val fixed = fixedCoord[i]
+        val horiz = isHoriz[i]
+        val shift = i * 3
+        val baseState = state and (0x7L shl shift).inv()
+
+        var np = curPos - 1
+        while (np >= 0) {
+          val bit = if (horiz) 1L shl (fixed * GRID_SIZE + np) else 1L shl (np * GRID_SIZE + fixed)
+          if ((boardMask and bit) != 0L) break
+          val nextState = baseState or (np.toLong() shl shift)
+          if (ht2.add(nextState)) {
+            if (t2 >= maxStates) break
+            if (t2 == q2Cap) {
+              val newCap = minOf(q2Cap * 2, maxStates)
+              q2 = q2.copyOf(newCap)
+              d2 = d2.copyOf(newCap)
+              q2Cap = newCap
+            }
+            q2[t2] = nextState
+            d2[t2] = depth + 1
+            t2++
+          }
+          np--
+        }
+        if (t2 >= maxStates) break
+
+        np = curPos + 1
+        while (np + len <= GRID_SIZE) {
+          val bit =
+            if (horiz) {
+              1L shl (fixed * GRID_SIZE + np + len - 1)
+            } else {
+              1L shl ((np + len - 1) * GRID_SIZE + fixed)
+            }
+          if ((boardMask and bit) != 0L) break
+          val nextState = baseState or (np.toLong() shl shift)
+          if (ht2.add(nextState)) {
+            if (t2 >= maxStates) break
+            if (t2 == q2Cap) {
+              val newCap = minOf(q2Cap * 2, maxStates)
+              q2 = q2.copyOf(newCap)
+              d2 = d2.copyOf(newCap)
+              q2Cap = newCap
+            }
+            q2[t2] = nextState
+            d2[t2] = depth + 1
+            t2++
+          }
+          np++
+        }
+        if (t2 >= maxStates) break
+      }
+      if (t2 >= maxStates) {
+        for (qIdx in h2 until t2) {
+          val s = q2[qIdx]
+          val tc = ((s ushr (targetIdx * 3)) and 0x7L).toInt()
+          val d = d2[qIdx]
+          if (tc < EXIT_COL && d >= 6) {
+            val m = buildMask(s)
+            val sc = scoreState(tc, m, d)
+            if (sc > 0) recordCandidate(s, sc)
+          }
+        }
+        break
+      }
+      h2++
+    }
+
+    // Guided non-backtracking walks from deepest Pass-2 states to push beyond BFS frontier
+    val rng = kotlin.random.Random(seed)
+    val moveNextStates = LongArray(72)
+    val movePieceIds = IntArray(72)
+    val moveWeights = IntArray(72)
+    val walkSeeds = 8
+    val walkSteps = 64
+    for (w in 0 until walkSeeds) {
+      val startIdx =
+        when {
+          w == 0 && topCount > 0 -> -1
+          t2 > 2 -> rng.nextInt((t2 * 2) / 3, t2)
+          else -> 0
+        }
+      var cur =
+        if (startIdx == -1) {
+          var bestIdx = 0
+          for (k in 1 until topCount) {
+            if (topScores[k] > topScores[bestIdx]) bestIdx = k
+          }
+          topStates[bestIdx]
+        } else {
+          q2[startIdx]
+        }
+      var lastPiece = -1
+      val baseDepth = if (startIdx >= 0) d2[startIdx] else minDepth
+      var bestWalkState = -1L
+      var bestWalkScore = Int.MIN_VALUE
+
+      for (step in 1..walkSteps) {
+        val boardMask = buildMask(cur)
+        val curTargetCol = posBuf[targetIdx]
+        var moveCount = 0
+        var totalWeight = 0
+
+        for (i in 0 until n) {
+          if (i == lastPiece && n > 2) continue
+          val curPos = posBuf[i]
+          val len = lengths[i]
+          val fixed = fixedCoord[i]
+          val horiz = isHoriz[i]
+          val shift = i * 3
+          val baseState = cur and (0x7L shl shift).inv()
+
+          var np = curPos - 1
+          while (np >= 0) {
+            val bit = if (horiz) 1L shl (fixed * GRID_SIZE + np) else 1L shl (np * GRID_SIZE + fixed)
+            if ((boardMask and bit) != 0L) break
+            if (moveCount < moveNextStates.size) {
+              val nextState = baseState or (np.toLong() shl shift)
+              val wgt =
+                when {
+                  i == targetIdx && np < curPos -> 4
+                  !horiz && fixed > curTargetCol + 1 && EXIT_ROW in np until (np + len) -> 5
+                  else -> 2
+                }
+              moveNextStates[moveCount] = nextState
+              movePieceIds[moveCount] = i
+              moveWeights[moveCount] = wgt
+              totalWeight += wgt
+              moveCount++
+            }
+            np--
+          }
+
+          np = curPos + 1
+          while (np + len <= GRID_SIZE) {
+            val bit =
+              if (horiz) {
+                1L shl (fixed * GRID_SIZE + np + len - 1)
+              } else {
+                1L shl ((np + len - 1) * GRID_SIZE + fixed)
+              }
+            if ((boardMask and bit) != 0L) break
+            if (moveCount < moveNextStates.size) {
+              val nextState = baseState or (np.toLong() shl shift)
+              val wgt =
+                when {
+                  i == targetIdx && np > curPos -> 1
+                  !horiz && fixed > curTargetCol + 1 && EXIT_ROW in np until (np + len) -> 5
+                  else -> 2
+                }
+              moveNextStates[moveCount] = nextState
+              movePieceIds[moveCount] = i
+              moveWeights[moveCount] = wgt
+              totalWeight += wgt
+              moveCount++
+            }
+            np++
+          }
+        }
+
+        if (moveCount == 0 || totalWeight <= 0) break
+        var pick = rng.nextInt(totalWeight)
+        var chosenMove = 0
+        for (m in 0 until moveCount) {
+          pick -= moveWeights[m]
+          if (pick < 0) {
+            chosenMove = m
+            break
+          }
+        }
+        cur = moveNextStates[chosenMove]
+        lastPiece = movePieceIds[chosenMove]
+
+        if (step >= 12) {
+          val afterMask = buildMask(cur)
+          val tc = posBuf[targetIdx]
+          if (tc < EXIT_COL) {
+            val sc = scoreState(tc, afterMask, baseDepth + step / 3)
+            if (sc > bestWalkScore) {
+              bestWalkScore = sc
+              bestWalkState = cur
+            }
+          }
+        }
+      }
+
+      if (bestWalkState != -1L && bestWalkScore > 0) {
+        recordCandidate(bestWalkState, bestWalkScore)
+      }
+    }
+
+    if (topCount == 0) return emptyList()
+
+    // Sort top candidates descending by score and convert top maxResults to BlockPiece lists
+    val indices = (0 until topCount).sortedByDescending { topScores[it] }.take(maxResults)
+    return indices.map { idx ->
+      val chosenState = topStates[idx]
+      goalPieces.mapIndexed { i, p ->
+        val pos = ((chosenState ushr (i * 3)) and 0x7L).toInt()
+        if (isHoriz[i]) {
+          p.copy(col = pos, colPos = pos.toFloat())
+        } else {
+          p.copy(row = pos, rowPos = pos.toFloat())
+        }
+      }
+    }
+  }
+
+  fun mineDeepState(
+    goalPieces: List<BlockPiece>,
+    seed: Long,
+    minDepth: Int,
+    maxStates: Int = 24_576,
+  ): List<BlockPiece>? =
+    mineDeepCandidates(goalPieces, seed, minDepth, maxStates, maxResults = 1).firstOrNull()
+
   private fun solveInternal(
     pieces: List<BlockPiece>,
     trackPath: Boolean,

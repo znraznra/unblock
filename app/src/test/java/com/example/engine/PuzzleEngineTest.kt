@@ -141,4 +141,38 @@ class PuzzleEngineTest {
     val hint = BoardSolver.solveFirstMoveContinuous(clearedPartial)
     assertNotNull(hint)
   }
+
+  @Test
+  fun `master levels 100 to 150 are structurally distinct, unpredictable, valid, and solver-verified`() {
+    val signatures = HashMap<Set<String>, Int>()
+    val parCounts = HashSet<Int>()
+    val targetCols = HashSet<Int>()
+    for (lvl in 100..150) {
+      val puzzle = PuzzleGenerator.generateLevel(lvl)
+      assertTrue("Layout invalid on Lv$lvl", BoardRules.validateLayout(puzzle.pieces))
+      val verifiedPar = BoardSolver.solvePar(puzzle.pieces, maxStates = 131_072)
+      assertNotNull("Lv$lvl unsolvable", verifiedPar)
+      assertEquals("Par mismatch on Lv$lvl", verifiedPar, puzzle.parMoves)
+      assertTrue("Lv$lvl par=${puzzle.parMoves} below Master min", puzzle.parMoves >= 21)
+      assertTrue(
+        "Lv$lvl should include heavy beams",
+        puzzle.pieces.any { !it.isTarget && it.length == 3 },
+      )
+
+      val signature =
+        puzzle.pieces
+          .map { p -> "${p.orientation.name[0]}${p.length}@${p.row},${p.col}${if (p.isTarget) "T" else ""}" }
+          .toSet()
+      val prevLvl = signatures.put(signature, lvl)
+      assertTrue(
+        "Duplicate puzzle layout detected on Lv$lvl (same as Lv$prevLvl, par=${puzzle.parMoves}, pieces=${puzzle.pieces.size})",
+        prevLvl == null,
+      )
+      parCounts.add(puzzle.parMoves)
+      targetCols.add(puzzle.pieces.first { it.isTarget }.col)
+    }
+    assertEquals(51, signatures.size)
+    assertTrue("Expected varied par difficulties across Lv100..150, got $parCounts", parCounts.size >= 6)
+    assertTrue("Expected varied target starting columns across Lv100..150, got $targetCols", targetCols.size >= 2)
+  }
 }
