@@ -55,6 +55,10 @@ object BackupManager {
     prefsObj.put("colorblindPatternsEnabled", preferences.colorblindPatternsEnabled)
     prefsObj.put("onboardingCompleted", preferences.onboardingCompleted)
     prefsObj.put("highestUnlockedLevel", preferences.highestUnlockedLevel)
+    prefsObj.put("hintBalance", preferences.hintBalance)
+    prefsObj.put("lastDailyHintClaimDate", preferences.lastDailyHintClaimDate)
+    prefsObj.put("claimedStarMilestones", preferences.claimedStarMilestones)
+    prefsObj.put("hintSprintsCompleted", preferences.hintSprintsCompleted)
     root.put("preferences", prefsObj)
 
     val levelsArray = JSONArray()
@@ -107,6 +111,10 @@ object BackupManager {
         colorblindPatternsEnabled = prefsObj.optBoolean("colorblindPatternsEnabled", true),
         onboardingCompleted = prefsObj.optBoolean("onboardingCompleted", false),
         highestUnlockedLevel = prefsObj.optInt("highestUnlockedLevel", 1).coerceAtLeast(1),
+        hintBalance = prefsObj.optInt("hintBalance", DEFAULT_INITIAL_HINTS).coerceAtLeast(0),
+        lastDailyHintClaimDate = prefsObj.optString("lastDailyHintClaimDate", ""),
+        claimedStarMilestones = prefsObj.optInt("claimedStarMilestones", 0).coerceAtLeast(0),
+        hintSprintsCompleted = prefsObj.optInt("hintSprintsCompleted", 0).coerceAtLeast(0),
       )
 
     val levelsArray = root.optJSONArray("levelRecords") ?: JSONArray()

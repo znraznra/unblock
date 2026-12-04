@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.DailyStreakStats
 import com.example.data.UserPreferences
 import com.example.engine.DifficultyTier
+import com.example.ui.components.HintBalancePill
 import com.example.ui.theme.LocalUnblockPalette
 
 @Composable
@@ -61,6 +62,7 @@ fun HomeScreen(
   onOpenLevels: () -> Unit,
   onOpenDaily: () -> Unit,
   onOpenSettings: () -> Unit,
+  onOpenEarnHints: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val palette = LocalUnblockPalette.current
@@ -78,6 +80,28 @@ fun HomeScreen(
         modifier = Modifier.fillMaxWidth().widthIn(max = 580.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Surface(
+            color = palette.surface,
+            shape = RoundedCornerShape(12.dp),
+          ) {
+            Text(
+              text = "6×6 Logic Puzzle",
+              style = MaterialTheme.typography.labelLarge,
+              color = palette.onSurfaceMuted,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+          }
+          HintBalancePill(
+            hintBalance = prefs.hintBalance,
+            onClick = onOpenEarnHints,
+          )
+        }
+
         // Brand Hero Card with geometric mini-board art
         Card(
           shape = RoundedCornerShape(24.dp),

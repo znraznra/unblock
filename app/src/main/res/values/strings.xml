@@ -12,6 +12,7 @@
     <string name="cd_undo">Undo move</string>
     <string name="cd_restart">Restart level</string>
     <string name="cd_hint">Ghost hint</string>
+    <string name="cd_earn_hints">Hint vault and earn hints</string>
     <string name="cd_back">Navigate back</string>
     <string name="cd_settings">Open settings</string>
     <string name="cd_target_block">Target coral block</string>

@@ -175,4 +175,18 @@ class PuzzleEngineTest {
     assertTrue("Expected varied par difficulties across Lv100..150, got $parCounts", parCounts.size >= 6)
     assertTrue("Expected varied target starting columns across Lv100..150, got $targetCols", targetCols.size >= 2)
   }
+
+  @Test
+  fun `hint sprint puzzles are deterministic, valid, and solvable`() {
+    for (idx in 0..4) {
+      val a = PuzzleGenerator.generateHintSprint(idx)
+      val b = PuzzleGenerator.generateHintSprint(idx)
+      assertEquals(a, b)
+      assertEquals(DifficultyTier.INTERMEDIATE, a.tier)
+      assertTrue(BoardRules.validateLayout(a.pieces))
+      val verifiedPar = BoardSolver.solvePar(a.pieces, maxStates = 131_072)
+      assertNotNull(verifiedPar)
+      assertEquals(verifiedPar, a.parMoves)
+    }
+  }
 }

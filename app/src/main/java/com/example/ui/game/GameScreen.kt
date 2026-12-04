@@ -3,6 +3,7 @@ package com.example.ui.game
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
@@ -62,12 +64,15 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.audio.TactileHaptics
+import com.example.ui.components.HintBalancePill
 import com.example.ui.theme.LocalUnblockPalette
 
 @Composable
 fun GameScreen(
   viewModel: GameViewModel,
   onNavigateBack: () -> Unit,
+  onOpenEarnHints: () -> Unit = {},
+  isExternalModalOpen: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -83,11 +88,11 @@ fun GameScreen(
     }
   }
 
-  DisposableEffect(lifecycleOwner) {
-    viewModel.onBoardVisibilityChanged(true)
+  DisposableEffect(lifecycleOwner, isExternalModalOpen) {
+    viewModel.onBoardVisibilityChanged(!isExternalModalOpen)
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
-        Lifecycle.Event.ON_RESUME -> viewModel.onBoardVisibilityChanged(true)
+        Lifecycle.Event.ON_RESUME -> viewModel.onBoardVisibilityChanged(!isExternalModalOpen)
         Lifecycle.Event.ON_PAUSE -> viewModel.onBoardVisibilityChanged(false)
         else -> Unit
       }
@@ -105,7 +110,6 @@ fun GameScreen(
         CircularProgressIndicator(color = palette.primary)
       }
     } else {
-      val puzzle = uiState.puzzle!!
       BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         val isWideLayout = maxWidth >= 640.dp && maxWidth > maxHeight * 0.95f
 
@@ -135,24 +139,27 @@ fun GameScreen(
             }
             Column(
               modifier = Modifier.weight(0.85f).widthIn(max = 380.dp),
-              verticalArrangement = Arrangement.spacedBy(16.dp),
+              verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
               GameHeaderBar(
                 uiState = uiState,
                 elapsedMs = elapsedMs,
                 timerEnabled = prefs.timerEnabled,
                 onNavigateBack = onNavigateBack,
+                onOpenEarnHints = onOpenEarnHints,
               )
               StatsStrip(
                 uiState = uiState,
                 elapsedMs = elapsedMs,
                 timerEnabled = prefs.timerEnabled,
               )
+              ActiveHintBanner(activeHint = uiState.activeHint)
               TacticalControlDock(
                 uiState = uiState,
                 onUndo = viewModel::undoLastMove,
                 onRestart = viewModel::restartLevel,
                 onHint = viewModel::requestGhostHint,
+                onOpenEarnHints = onOpenEarnHints,
               )
             }
           }
@@ -172,16 +179,18 @@ fun GameScreen(
                 elapsedMs = elapsedMs,
                 timerEnabled = prefs.timerEnabled,
                 onNavigateBack = onNavigateBack,
+                onOpenEarnHints = onOpenEarnHints,
               )
               StatsStrip(
                 uiState = uiState,
                 elapsedMs = elapsedMs,
                 timerEnabled = prefs.timerEnabled,
               )
+              ActiveHintBanner(activeHint = uiState.activeHint)
             }
 
             Box(
-              modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 12.dp),
+              modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 10.dp),
               contentAlignment = Alignment.Center,
             ) {
               PuzzleBoard(
@@ -203,6 +212,7 @@ fun GameScreen(
               onUndo = viewModel::undoLastMove,
               onRestart = viewModel::restartLevel,
               onHint = viewModel::requestGhostHint,
+              onOpenEarnHints = onOpenEarnHints,
               modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp).padding(bottom = 8.dp),
             )
           }
@@ -231,11 +241,55 @@ fun GameScreen(
 }
 
 @Composable
+private fun ActiveHintBanner(activeHint: com.example.engine.HintMove?) {
+  val palette = LocalUnblockPalette.current
+  AnimatedVisibility(
+    visible = activeHint != null,
+    enter = fadeIn(tween(180)),
+    exit = fadeOut(tween(140)),
+  ) {
+    val isTarget = activeHint?.pieceId == 0
+    Surface(
+      color = palette.accentHint.copy(alpha = 0.14f),
+      shape = RoundedCornerShape(12.dp),
+      modifier =
+        Modifier.fillMaxWidth()
+          .border(1.dp, palette.accentHint.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+          .testTag("active_hint_banner"),
+    ) {
+      Row(
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.AutoFixHigh,
+          contentDescription = null,
+          tint = palette.accentHint,
+          modifier = Modifier.size(16.dp),
+        )
+        Text(
+          text =
+            if (isTarget) {
+              "Hint: Slide the highlighted block toward the exit."
+            } else {
+              "Hint: Slide the highlighted block to the dashed outline."
+            },
+          style = MaterialTheme.typography.labelMedium,
+          color = palette.onSurface,
+        )
+      }
+    }
+  }
+}
+
+@Composable
 private fun GameHeaderBar(
   uiState: GameUiState,
   elapsedMs: Long,
   timerEnabled: Boolean,
   onNavigateBack: () -> Unit,
+  onOpenEarnHints: () -> Unit,
 ) {
   val puzzle = uiState.puzzle ?: return
   val palette = LocalUnblockPalette.current
@@ -245,7 +299,11 @@ private fun GameHeaderBar(
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
   ) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+      modifier = Modifier.weight(1f),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
       IconButton(
         onClick = onNavigateBack,
         modifier = Modifier.size(48.dp).testTag("game_back_button"),
@@ -256,28 +314,39 @@ private fun GameHeaderBar(
           tint = palette.onBackground,
         )
       }
-      Column {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text(
-            text =
-              if (uiState.isDailyMode) {
-                "Daily Puzzle"
-              } else {
-                "Level ${puzzle.levelNumber ?: 1}"
-              },
-            style = MaterialTheme.typography.titleLarge,
-            color = palette.onBackground,
-          )
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text =
+            when {
+              uiState.isSprintMode -> "Bonus Sprint"
+              uiState.isDailyMode -> "Daily Puzzle"
+              else -> "Level ${puzzle.levelNumber ?: 1}"
+            },
+          style = MaterialTheme.typography.titleLarge,
+          color = palette.onBackground,
+          maxLines = 1,
+        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
           Surface(
             color = palette.surfaceVariant,
             shape = RoundedCornerShape(8.dp),
           ) {
             Row(
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-              if (uiState.isDailyMode) {
+              if (uiState.isSprintMode) {
+                Icon(
+                  imageVector = Icons.Rounded.Bolt,
+                  contentDescription = null,
+                  tint = palette.accentHint,
+                  modifier = Modifier.size(12.dp),
+                )
+              } else if (uiState.isDailyMode) {
                 Icon(
                   imageVector = Icons.Rounded.CalendarToday,
                   contentDescription = null,
@@ -286,45 +355,57 @@ private fun GameHeaderBar(
                 )
               }
               Text(
-                text = puzzle.tier.label,
+                text = if (uiState.isSprintMode) "+2 Hints Reward" else puzzle.tier.label,
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.onSurface,
               )
             }
           }
-        }
-        if (uiState.isDailyMode && puzzle.dailyDateIso != null) {
-          Text(
-            text = puzzle.dailyDateIso,
-            style = MaterialTheme.typography.labelSmall,
-            color = palette.onSurfaceMuted,
-          )
+          if (uiState.isDailyMode && puzzle.dailyDateIso != null) {
+            Text(
+              text = puzzle.dailyDateIso,
+              style = MaterialTheme.typography.labelSmall,
+              color = palette.onSurfaceMuted,
+              maxLines = 1,
+            )
+          }
         }
       }
     }
 
-    if (timerEnabled) {
-      Surface(
-        color = palette.surface,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.testTag("game_timer_chip"),
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(5.dp),
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      if (!uiState.isSprintMode) {
+        HintBalancePill(
+          hintBalance = uiState.hintsRemaining,
+          onClick = onOpenEarnHints,
+        )
+      }
+      if (timerEnabled) {
+        Surface(
+          color = palette.surface,
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.testTag("game_timer_chip"),
         ) {
-          Icon(
-            imageVector = Icons.Rounded.Timer,
-            contentDescription = null,
-            tint = palette.onSurfaceMuted,
-            modifier = Modifier.size(15.dp),
-          )
-          Text(
-            text = LevelTimer.formatMillis(elapsedMs),
-            style = MaterialTheme.typography.labelMedium,
-            color = palette.onSurface,
-          )
+          Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Timer,
+              contentDescription = null,
+              tint = palette.onSurfaceMuted,
+              modifier = Modifier.size(15.dp),
+            )
+            Text(
+              text = LevelTimer.formatMillis(elapsedMs),
+              style = MaterialTheme.typography.labelMedium,
+              color = palette.onSurface,
+            )
+          }
         }
       }
     }
@@ -406,6 +487,7 @@ private fun TacticalControlDock(
   onUndo: () -> Unit,
   onRestart: () -> Unit,
   onHint: () -> Unit,
+  onOpenEarnHints: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val palette = LocalUnblockPalette.current
@@ -442,12 +524,19 @@ private fun TacticalControlDock(
       Text(text = "Restart", maxLines = 1)
     }
 
+    val needsMoreHints = !uiState.isSprintMode && uiState.hintsRemaining <= 0 && uiState.activeHint == null
+    val hintEnabled =
+      !uiState.isSprintMode &&
+        !uiState.isWon &&
+        !uiState.isSolvingHint &&
+        uiState.activeHint == null
+
     Button(
-      onClick = onHint,
-      enabled = uiState.hintsRemaining > 0 && !uiState.isWon && !uiState.isSolvingHint,
+      onClick = if (needsMoreHints) onOpenEarnHints else onHint,
+      enabled = hintEnabled,
       colors =
         ButtonDefaults.buttonColors(
-          containerColor = palette.accentHint,
+          containerColor = if (needsMoreHints) palette.primary else palette.accentHint,
           contentColor = palette.onPrimary,
         ),
       shape = RoundedCornerShape(14.dp),
@@ -459,7 +548,17 @@ private fun TacticalControlDock(
         modifier = Modifier.size(18.dp),
       )
       Spacer(Modifier.width(6.dp))
-      Text(text = "Hint (${uiState.hintsRemaining})", maxLines = 1)
+      Text(
+        text =
+          when {
+            uiState.isSprintMode -> "No Hints"
+            uiState.isSolvingHint -> "Solving…"
+            uiState.activeHint != null -> "Active"
+            uiState.hintsRemaining > 0 -> "Hint (${uiState.hintsRemaining})"
+            else -> "Get Hints"
+          },
+        maxLines = 1,
+      )
     }
   }
 }
@@ -476,6 +575,7 @@ private fun VictoryCard(
   val puzzle = uiState.puzzle ?: return
   val palette = LocalUnblockPalette.current
   val isPar = uiState.moveCount <= puzzle.parMoves
+  val reward = uiState.lastHintReward
 
   Card(
     shape = RoundedCornerShape(24.dp),
@@ -492,16 +592,33 @@ private fun VictoryCard(
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-      Badge(containerColor = if (isPar) palette.accentSuccess else palette.primary) {
+      Badge(
+        containerColor =
+          when {
+            uiState.isSprintMode -> palette.accentHint
+            isPar -> palette.accentSuccess
+            else -> palette.primary
+          }
+      ) {
         Text(
-          text = if (isPar) "PAR EFFICIENCY" else "STAGE CLEARED",
+          text =
+            when {
+              uiState.isSprintMode -> "BONUS SPRINT"
+              isPar -> "PAR EFFICIENCY"
+              else -> "STAGE CLEARED"
+            },
           modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
           color = palette.onPrimary,
         )
       }
 
       Text(
-        text = if (uiState.isDailyMode) "Daily Complete!" else "Level ${puzzle.levelNumber} Cleared!",
+        text =
+          when {
+            uiState.isSprintMode -> "Sprint Complete!"
+            uiState.isDailyMode -> "Daily Complete!"
+            else -> "Level ${puzzle.levelNumber} Cleared!"
+          },
         style = MaterialTheme.typography.headlineMedium,
         color = palette.onSurface,
       )
@@ -515,6 +632,35 @@ private fun VictoryCard(
             tint = if (s <= uiState.earnedStars) palette.accentStar else palette.onSurfaceMuted,
             modifier = Modifier.size(34.dp),
           )
+        }
+      }
+
+      if (reward != null && reward.totalHintsEarned > 0) {
+        val hintWord = if (reward.totalHintsEarned == 1) "Hint" else "Hints"
+        Surface(
+          color = palette.accentHint.copy(alpha = 0.16f),
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth().testTag("victory_hint_reward"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.AutoFixHigh,
+              contentDescription = null,
+              tint = palette.accentHint,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+              text = "+${reward.totalHintsEarned} $hintWord Earned (${reward.breakdownLabel()})",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = palette.accentHint,
+            )
+          }
         }
       }
 
@@ -533,38 +679,48 @@ private fun VictoryCard(
         }
       }
 
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        OutlinedButton(
-          onClick = onReplay,
+      if (uiState.isSprintMode) {
+        Button(
+          onClick = onBack,
           shape = RoundedCornerShape(14.dp),
-          modifier = Modifier.weight(1f).height(48.dp).testTag("victory_replay_button"),
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("victory_done_button"),
         ) {
-          Text("Replay")
+          Text("Back to Stage")
         }
-        if (!uiState.isDailyMode) {
-          Button(
-            onClick = onNextLevel,
+      } else {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          OutlinedButton(
+            onClick = onReplay,
             shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.weight(1.3f).height(48.dp).testTag("victory_next_button"),
+            modifier = Modifier.weight(1f).height(48.dp).testTag("victory_replay_button"),
           ) {
-            Text("Next Level")
-            Spacer(Modifier.width(6.dp))
-            Icon(
-              imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp),
-            )
+            Text("Replay")
           }
-        } else {
-          Button(
-            onClick = onBack,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.weight(1.3f).height(48.dp),
-          ) {
-            Text("Done")
+          if (!uiState.isDailyMode) {
+            Button(
+              onClick = onNextLevel,
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier.weight(1.3f).height(48.dp).testTag("victory_next_button"),
+            ) {
+              Text("Next Level")
+              Spacer(Modifier.width(6.dp))
+              Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+              )
+            }
+          } else {
+            Button(
+              onClick = onBack,
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier.weight(1.3f).height(48.dp),
+            ) {
+              Text("Done")
+            }
           }
         }
       }

@@ -5,12 +5,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.audio.SoundEvent
 import com.example.audio.SoundPlayer
+import com.example.data.DEFAULT_INITIAL_HINTS
+import com.example.data.HintRewardSummary
 import com.example.data.UnblockRepository
 import com.example.engine.BlockPiece
 import com.example.engine.BoardRules
 import com.example.engine.BoardSolver
 import com.example.engine.CalendarUtils
-import com.example.engine.DifficultyTier
 import com.example.engine.HintMove
 import com.example.engine.MoveRecord
 import com.example.engine.PuzzleDefinition
@@ -33,7 +34,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 const val MAX_UNDOS_PER_STAGE = 5
-const val MAX_HINTS_PER_STAGE = 1
 
 data class GameUiState(
   val isLoading: Boolean = true,
@@ -41,15 +41,17 @@ data class GameUiState(
   val pieces: List<BlockPiece> = emptyList(),
   val moveCount: Int = 0,
   val undosRemaining: Int = MAX_UNDOS_PER_STAGE,
-  val hintsRemaining: Int = MAX_HINTS_PER_STAGE,
+  val hintsRemaining: Int = DEFAULT_INITIAL_HINTS,
   val canUndo: Boolean = false,
   val activeHint: HintMove? = null,
   val isSolvingHint: Boolean = false,
   val isWon: Boolean = false,
   val earnedStars: Int = 0,
+  val lastHintReward: HintRewardSummary? = null,
   val bestMoves: Int? = null,
   val bestTimeMs: Long? = null,
   val isDailyMode: Boolean = false,
+  val isSprintMode: Boolean = false,
   val showOnboarding: Boolean = false,
   val boardGeneration: Int = 0,
 )
@@ -84,7 +86,10 @@ class GameViewModel(
 
   init {
     viewModelScope.launch {
-      repository.userPreferences.collect { prefs -> soundPlayer.setEnabled(prefs.soundEnabled) }
+      repository.userPreferences.collect { prefs ->
+        soundPlayer.setEnabled(prefs.soundEnabled)
+        _uiState.update { it.copy(hintsRemaining = prefs.hintBalance) }
+      }
     }
   }
 
@@ -121,7 +126,15 @@ class GameViewModel(
     hintJob?.cancel()
     moveHistory.clear()
     timer.reset(autoStart = false)
-    _uiState.update { it.copy(isLoading = true, isWon = false, activeHint = null) }
+    _uiState.update {
+      it.copy(
+        isLoading = true,
+        isWon = false,
+        activeHint = null,
+        lastHintReward = null,
+        isSprintMode = false,
+      )
+    }
 
     loadJob =
       viewModelScope.launch {
@@ -137,15 +150,17 @@ class GameViewModel(
             pieces = puzzle.pieces,
             moveCount = 0,
             undosRemaining = MAX_UNDOS_PER_STAGE,
-            hintsRemaining = MAX_HINTS_PER_STAGE,
+            hintsRemaining = prefs.hintBalance,
             canUndo = false,
             activeHint = null,
             isSolvingHint = false,
             isWon = false,
             earnedStars = 0,
+            lastHintReward = null,
             bestMoves = record?.bestMoves?.takeIf { it > 0 },
             bestTimeMs = record?.bestTimeMs?.takeIf { it > 0L },
             isDailyMode = false,
+            isSprintMode = false,
             showOnboarding = showOnboarding,
             boardGeneration = prev.boardGeneration + 1,
           )
@@ -162,11 +177,20 @@ class GameViewModel(
     hintJob?.cancel()
     moveHistory.clear()
     timer.reset(autoStart = false)
-    _uiState.update { it.copy(isLoading = true, isWon = false, activeHint = null) }
+    _uiState.update {
+      it.copy(
+        isLoading = true,
+        isWon = false,
+        activeHint = null,
+        lastHintReward = null,
+        isSprintMode = false,
+      )
+    }
 
     loadJob =
       viewModelScope.launch {
         val puzzle = withContext(computeDispatcher) { PuzzleGenerator.generateDaily(dateIso) }
+        val prefs = repository.preferencesRepository.getSnapshot()
         val existing = repository.getDailyRecord(dateIso)
 
         _uiState.update { prev ->
@@ -176,15 +200,69 @@ class GameViewModel(
             pieces = puzzle.pieces,
             moveCount = 0,
             undosRemaining = MAX_UNDOS_PER_STAGE,
-            hintsRemaining = MAX_HINTS_PER_STAGE,
+            hintsRemaining = prefs.hintBalance,
             canUndo = false,
             activeHint = null,
             isSolvingHint = false,
             isWon = false,
             earnedStars = 0,
+            lastHintReward = null,
             bestMoves = existing?.moves?.takeIf { it > 0 },
             bestTimeMs = existing?.timeMs?.takeIf { it > 0L },
             isDailyMode = true,
+            isSprintMode = false,
+            showOnboarding = false,
+            boardGeneration = prev.boardGeneration + 1,
+          )
+        }
+        if (isBoardVisible) {
+          timer.startOrResume()
+          startTickerLoop()
+        }
+      }
+  }
+
+  fun loadHintSprint() {
+    loadJob?.cancel()
+    hintJob?.cancel()
+    moveHistory.clear()
+    timer.reset(autoStart = false)
+    _uiState.update {
+      it.copy(
+        isLoading = true,
+        isWon = false,
+        activeHint = null,
+        lastHintReward = null,
+        isSprintMode = true,
+      )
+    }
+
+    loadJob =
+      viewModelScope.launch {
+        val prefs = repository.preferencesRepository.getSnapshot()
+        val puzzle =
+          withContext(computeDispatcher) {
+            PuzzleGenerator.generateHintSprint(prefs.hintSprintsCompleted)
+          }
+
+        _uiState.update { prev ->
+          GameUiState(
+            isLoading = false,
+            puzzle = puzzle,
+            pieces = puzzle.pieces,
+            moveCount = 0,
+            undosRemaining = MAX_UNDOS_PER_STAGE,
+            hintsRemaining = prefs.hintBalance,
+            canUndo = false,
+            activeHint = null,
+            isSolvingHint = false,
+            isWon = false,
+            earnedStars = 0,
+            lastHintReward = null,
+            bestMoves = null,
+            bestTimeMs = null,
+            isDailyMode = false,
+            isSprintMode = true,
             showOnboarding = false,
             boardGeneration = prev.boardGeneration + 1,
           )
@@ -296,22 +374,27 @@ class GameViewModel(
       }
 
       viewModelScope.launch {
-        if (state.isDailyMode && puzzle.dailyDateIso != null) {
-          repository.recordDailyClear(
-            dateIso = puzzle.dailyDateIso,
-            moves = nextMoveCount,
-            parMoves = puzzle.parMoves,
-            elapsedMs = finalTimeMs,
-          )
-        } else if (puzzle.levelNumber != null) {
-          repository.recordLevelClear(
-            levelNumber = puzzle.levelNumber,
-            tier = puzzle.tier,
-            moves = nextMoveCount,
-            parMoves = puzzle.parMoves,
-            elapsedMs = finalTimeMs,
-          )
-        }
+        val reward =
+          when {
+            state.isSprintMode -> repository.recordHintSprintClear()
+            state.isDailyMode && puzzle.dailyDateIso != null ->
+              repository.recordDailyClear(
+                dateIso = puzzle.dailyDateIso,
+                moves = nextMoveCount,
+                parMoves = puzzle.parMoves,
+                elapsedMs = finalTimeMs,
+              )
+            puzzle.levelNumber != null ->
+              repository.recordLevelClear(
+                levelNumber = puzzle.levelNumber,
+                tier = puzzle.tier,
+                moves = nextMoveCount,
+                parMoves = puzzle.parMoves,
+                elapsedMs = finalTimeMs,
+              )
+            else -> HintRewardSummary()
+          }
+        _uiState.update { it.copy(lastHintReward = reward) }
       }
     } else {
       soundPlayer.play(SoundEvent.COMMIT)
@@ -369,12 +452,12 @@ class GameViewModel(
         pieces = puzzle.pieces,
         moveCount = 0,
         undosRemaining = MAX_UNDOS_PER_STAGE,
-        hintsRemaining = MAX_HINTS_PER_STAGE,
         canUndo = false,
         activeHint = null,
         isSolvingHint = false,
         isWon = false,
         earnedStars = 0,
+        lastHintReward = null,
         boardGeneration = it.boardGeneration + 1,
       )
     }
@@ -382,7 +465,12 @@ class GameViewModel(
 
   fun requestGhostHint() {
     val state = _uiState.value
-    if (state.isWon || state.isLoading || state.hintsRemaining <= 0 || state.isSolvingHint) return
+    if (state.isWon || state.isLoading || state.isSolvingHint || state.isSprintMode) return
+    if (state.activeHint != null) {
+      emitFeedback(SoundEvent.PICKUP)
+      return
+    }
+    if (state.hintsRemaining <= 0) return
 
     hintJob?.cancel()
     _uiState.update { it.copy(isSolvingHint = true) }
@@ -390,7 +478,7 @@ class GameViewModel(
       viewModelScope.launch {
         val hint =
           withContext(computeDispatcher) { BoardSolver.solveFirstMoveContinuous(state.pieces) }
-        if (hint != null) {
+        if (hint != null && repository.spendHint()) {
           emitFeedback(SoundEvent.PICKUP)
           _uiState.update {
             it.copy(

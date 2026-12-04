@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.DailyChallengeEntity
 import com.example.data.DailyStreakStats
 import com.example.engine.CalendarUtils
+import com.example.ui.components.HintBalancePill
 import com.example.ui.game.LevelTimer
 import com.example.ui.theme.LocalUnblockPalette
 
@@ -46,7 +47,9 @@ import com.example.ui.theme.LocalUnblockPalette
 fun DailyScreen(
   dailyStats: DailyStreakStats,
   history: List<DailyChallengeEntity>,
+  hintBalance: Int = 0,
   onPlayDaily: (String) -> Unit,
+  onOpenEarnHints: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val palette = LocalUnblockPalette.current
@@ -63,11 +66,21 @@ fun DailyScreen(
         modifier = Modifier.fillMaxWidth().widthIn(max = 580.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
       ) {
-        Text(
-          text = "Daily Challenge",
-          style = MaterialTheme.typography.headlineMedium,
-          color = palette.onBackground,
-        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "Daily Challenge",
+            style = MaterialTheme.typography.headlineMedium,
+            color = palette.onBackground,
+          )
+          HintBalancePill(
+            hintBalance = hintBalance,
+            onClick = onOpenEarnHints,
+          )
+        }
 
         // Today's Deterministic Puzzle Card
         Card(
@@ -102,7 +115,7 @@ fun DailyScreen(
                     color = palette.onSurface,
                   )
                   Text(
-                    text = "Deterministic puzzle shared for this calendar date",
+                    text = "Deterministic puzzle · First clear earns +2 hints",
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.onSurfaceMuted,
                   )

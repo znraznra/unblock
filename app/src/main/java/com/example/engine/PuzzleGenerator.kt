@@ -84,6 +84,18 @@ object PuzzleGenerator {
     )
   }
 
+  fun generateHintSprint(sprintIndex: Int): PuzzleDefinition {
+    val safeIndex = sprintIndex.coerceAtLeast(0)
+    val seed = mixSeed(safeIndex.toLong() * 0xD2B74407B1CE6E93UL.toLong() xor 0x535052494E5431L)
+    return generateFromSeed(
+      id = "sprint_$safeIndex",
+      seed = seed,
+      levelNumber = null,
+      dailyDateIso = null,
+      tier = DifficultyTier.INTERMEDIATE,
+    )
+  }
+
   private fun generateFromSeed(
     id: String,
     seed: Long,

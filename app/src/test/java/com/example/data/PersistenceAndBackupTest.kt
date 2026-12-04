@@ -66,7 +66,10 @@ class PersistenceAndBackupTest {
       )
       repository.recordDailyClear("2026-11-27", moves = 10, parMoves = 10, elapsedMs = 19_000L)
       repository.recordDailyClear("2026-11-28", moves = 9, parMoves = 9, elapsedMs = 15_400L)
+      repository.claimDailyFreeHints("2026-12-04")
+      repository.recordHintSprintClear()
       repository.preferencesRepository.setTheme("warm_wood")
+      val exportedBalance = repository.userPreferences.first().hintBalance
 
       val json = repository.createBackupJson()
       val parsed = BackupManager.parseBackupJson(json).getOrThrow()
@@ -75,8 +78,11 @@ class PersistenceAndBackupTest {
       assertEquals(2, parsed.summary.dailyCompletedCount)
       assertEquals(2, parsed.summary.bestDailyStreak)
       assertEquals("warm_wood", parsed.preferences.selectedThemeId)
+      assertEquals(exportedBalance, parsed.preferences.hintBalance)
+      assertEquals("2026-12-04", parsed.preferences.lastDailyHintClaimDate)
+      assertEquals(1, parsed.preferences.hintSprintsCompleted)
 
-      // Mutate local DB with a different level and theme before restoring
+      // Mutate local DB with a different level and spend a hint before restoring
       repository.recordLevelClear(
         3,
         DifficultyTier.BEGINNER,
@@ -84,6 +90,7 @@ class PersistenceAndBackupTest {
         parMoves = 6,
         elapsedMs = 9000L,
       )
+      repository.spendHint()
       repository.preferencesRepository.setTheme("midnight_neon")
       assertEquals(3, db.unblockDao().getAllLevelRecordsOnce().size)
 
@@ -97,6 +104,9 @@ class PersistenceAndBackupTest {
       assertTrue(restoredLevels.none { it.levelNumber == 3 })
       assertEquals(2, restoredDailies.size)
       assertEquals("warm_wood", restoredPrefs.selectedThemeId)
+      assertEquals(exportedBalance, restoredPrefs.hintBalance)
+      assertEquals("2026-12-04", restoredPrefs.lastDailyHintClaimDate)
+      assertEquals(1, restoredPrefs.hintSprintsCompleted)
     }
 
   @Test

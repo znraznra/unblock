@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.LevelRecordEntity
 import com.example.engine.DifficultyTier
+import com.example.ui.components.HintBalancePill
 import com.example.ui.game.LevelTimer
 import com.example.ui.theme.LocalUnblockPalette
 
@@ -52,7 +53,9 @@ fun LevelsScreen(
   records: Map<Int, LevelRecordEntity>,
   tierBestTimes: Map<DifficultyTier, Long>,
   highestUnlockedLevel: Int,
+  hintBalance: Int = 0,
   onSelectLevel: (Int) -> Unit,
+  onOpenEarnHints: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val palette = LocalUnblockPalette.current
@@ -80,11 +83,21 @@ fun LevelsScreen(
         modifier = Modifier.fillMaxWidth().widthIn(max = 640.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        Text(
-          text = "Puzzle Tiers",
-          style = MaterialTheme.typography.headlineMedium,
-          color = palette.onBackground,
-        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "Puzzle Tiers",
+            style = MaterialTheme.typography.headlineMedium,
+            color = palette.onBackground,
+          )
+          HintBalancePill(
+            hintBalance = hintBalance,
+            onClick = onOpenEarnHints,
+          )
+        }
 
         FlowRow(
           horizontalArrangement = Arrangement.spacedBy(8.dp),

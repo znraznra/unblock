@@ -30,7 +30,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -49,6 +52,7 @@ import com.example.data.UnblockRepository
 import com.example.data.UserPreferences
 import com.example.data.UserPreferencesRepository
 import com.example.engine.CalendarUtils
+import com.example.ui.components.EarnHintsDialog
 import com.example.ui.daily.DailyScreen
 import com.example.ui.game.GameScreen
 import com.example.ui.game.GameViewModel
@@ -59,6 +63,7 @@ import com.example.ui.settings.SettingsViewModel
 import com.example.ui.theme.GameThemes
 import com.example.ui.theme.LocalUnblockPalette
 import com.example.ui.theme.UnblockTheme
+import kotlinx.coroutines.launch
 
 object Routes {
   const val HOME = "home"
@@ -67,6 +72,7 @@ object Routes {
   const val SETTINGS = "settings"
   const val PLAY_LEVEL = "play/{levelNumber}"
   const val PLAY_DAILY = "play_daily/{dateIso}"
+  const val PLAY_SPRINT = "play_sprint"
 
   fun playLevel(levelNumber: Int): String = "play/$levelNumber"
 
@@ -139,6 +145,14 @@ fun UnblockAppRoot(
       repository.allDailyChallenges.collectAsStateWithLifecycle(initialValue = emptyList())
     val overallStats by
       repository.overallStats.collectAsStateWithLifecycle(initialValue = Triple(0, 0, 0))
+    val coroutineScope = rememberCoroutineScope()
+    var showEarnHintsDialog by remember { mutableStateOf(false) }
+    var earnHintsStatusMessage by remember { mutableStateOf<String?>(null) }
+
+    fun openEarnHints() {
+      earnHintsStatusMessage = null
+      showEarnHintsDialog = true
+    }
 
     val topDestinations =
       listOf(
@@ -221,6 +235,7 @@ fun UnblockAppRoot(
                 onOpenLevels = { navigateTopLevel(Routes.LEVELS) },
                 onOpenDaily = { navigateTopLevel(Routes.DAILY) },
                 onOpenSettings = { navigateTopLevel(Routes.SETTINGS) },
+                onOpenEarnHints = ::openEarnHints,
               )
             }
 
@@ -229,7 +244,9 @@ fun UnblockAppRoot(
                 records = levelRecordsMap,
                 tierBestTimes = tierBestTimes,
                 highestUnlockedLevel = prefs.highestUnlockedLevel,
+                hintBalance = prefs.hintBalance,
                 onSelectLevel = { lvl -> navController.navigate(Routes.playLevel(lvl)) },
+                onOpenEarnHints = ::openEarnHints,
               )
             }
 
@@ -237,7 +254,9 @@ fun UnblockAppRoot(
               DailyScreen(
                 dailyStats = dailyStats,
                 history = dailyHistory,
+                hintBalance = prefs.hintBalance,
                 onPlayDaily = { dateIso -> navController.navigate(Routes.playDaily(dateIso)) },
+                onOpenEarnHints = ::openEarnHints,
               )
             }
 
@@ -258,6 +277,8 @@ fun UnblockAppRoot(
               GameScreen(
                 viewModel = gameVm,
                 onNavigateBack = { navController.popBackStack() },
+                onOpenEarnHints = ::openEarnHints,
+                isExternalModalOpen = showEarnHintsDialog,
               )
             }
 
@@ -272,10 +293,52 @@ fun UnblockAppRoot(
               GameScreen(
                 viewModel = gameVm,
                 onNavigateBack = { navController.popBackStack() },
+                onOpenEarnHints = ::openEarnHints,
+                isExternalModalOpen = showEarnHintsDialog,
+              )
+            }
+
+            composable(Routes.PLAY_SPRINT) {
+              val gameVm: GameViewModel =
+                viewModel(factory = GameViewModel.Factory(repository, soundManager))
+              LaunchedEffect(Unit) { gameVm.loadHintSprint() }
+              GameScreen(
+                viewModel = gameVm,
+                onNavigateBack = { navController.popBackStack() },
+                onOpenEarnHints = ::openEarnHints,
+                isExternalModalOpen = showEarnHintsDialog,
               )
             }
           }
         }
+      }
+
+      if (showEarnHintsDialog) {
+        EarnHintsDialog(
+          prefs = prefs,
+          totalStars = overallStats.second,
+          statusMessage = earnHintsStatusMessage,
+          onClaimDailyFree = {
+            coroutineScope.launch {
+              val claimed = repository.claimDailyFreeHints()
+              earnHintsStatusMessage =
+                if (claimed) {
+                  "+2 daily hints added!"
+                } else {
+                  "Daily supply already claimed today."
+                }
+            }
+          },
+          onPlaySprint = {
+            showEarnHintsDialog = false
+            earnHintsStatusMessage = null
+            navController.navigate(Routes.PLAY_SPRINT) { launchSingleTop = true }
+          },
+          onDismiss = {
+            showEarnHintsDialog = false
+            earnHintsStatusMessage = null
+          },
+        )
       }
     }
   }

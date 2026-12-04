@@ -15,6 +15,22 @@ data class DailyStreakStats(
   val todayRecord: DailyChallengeEntity?,
 )
 
+data class HintRewardSummary(
+  val totalHintsEarned: Int = 0,
+  val stageClearBonus: Int = 0,
+  val parMasteryBonus: Int = 0,
+  val milestoneBonus: Int = 0,
+  val sprintBonus: Int = 0,
+) {
+  fun breakdownLabel(): String =
+    buildList {
+      if (stageClearBonus > 0) add("Clear +$stageClearBonus")
+      if (parMasteryBonus > 0) add("3★ Par +$parMasteryBonus")
+      if (milestoneBonus > 0) add("Star Milestone +$milestoneBonus")
+      if (sprintBonus > 0) add("Sprint +$sprintBonus")
+    }.joinToString(" · ")
+}
+
 class UnblockRepository(
   private val dao: UnblockDao,
   val preferencesRepository: UserPreferencesRepository,
@@ -59,15 +75,28 @@ class UnblockRepository(
   suspend fun getDailyRecord(dateIso: String): DailyChallengeEntity? =
     dao.getDailyChallengeOnce(dateIso)
 
+  suspend fun spendHint(): Boolean = preferencesRepository.spendHint()
+
+  suspend fun claimDailyFreeHints(todayIso: String = CalendarUtils.todayIso()): Boolean =
+    preferencesRepository.claimDailyFreeHints(todayIso = todayIso, amount = 2)
+
+  suspend fun recordHintSprintClear(): HintRewardSummary {
+    val earned = preferencesRepository.recordHintSprintClear(reward = 2)
+    return HintRewardSummary(totalHintsEarned = earned, sprintBonus = earned)
+  }
+
   suspend fun recordLevelClear(
     levelNumber: Int,
     tier: DifficultyTier,
     moves: Int,
     parMoves: Int,
     elapsedMs: Long,
-  ) {
+  ): HintRewardSummary {
     val stars = BoardRules.calculateStars(moves, parMoves)
     val existing = dao.getLevelRecordOnce(levelNumber)
+    val isFirstClear = existing == null || !existing.completed
+    val isFirstThreeStar = (existing?.stars ?: 0) < 3 && stars == 3
+
     val bestMoves =
       if (existing != null && existing.bestMoves > 0) minOf(existing.bestMoves, moves) else moves
     val bestTime =
@@ -91,6 +120,20 @@ class UnblockRepository(
       )
     )
     preferencesRepository.unlockUpToLevel(levelNumber + 1)
+
+    val stageClearBonus = if (isFirstClear) 1 else 0
+    val parMasteryBonus = if (isFirstThreeStar) 1 else 0
+    preferencesRepository.addHints(stageClearBonus + parMasteryBonus)
+
+    val totalStars = dao.getAllLevelRecordsOnce().sumOf { it.stars }
+    val milestoneBonus = preferencesRepository.tryAdvanceStarMilestones(totalStars)
+    val totalEarned = stageClearBonus + parMasteryBonus + milestoneBonus
+    return HintRewardSummary(
+      totalHintsEarned = totalEarned,
+      stageClearBonus = stageClearBonus,
+      parMasteryBonus = parMasteryBonus,
+      milestoneBonus = milestoneBonus,
+    )
   }
 
   suspend fun recordDailyClear(
@@ -98,9 +141,12 @@ class UnblockRepository(
     moves: Int,
     parMoves: Int,
     elapsedMs: Long,
-  ) {
+  ): HintRewardSummary {
     val stars = BoardRules.calculateStars(moves, parMoves)
     val existing = dao.getDailyChallengeOnce(dateIso)
+    val isFirstClear = existing == null || !existing.completed
+    val isFirstThreeStar = (existing?.stars ?: 0) < 3 && stars == 3
+
     val bestMoves =
       if (existing != null && existing.moves > 0) minOf(existing.moves, moves) else moves
     val bestTime =
@@ -121,6 +167,15 @@ class UnblockRepository(
         stars = bestStars,
         completedAtMs = System.currentTimeMillis(),
       )
+    )
+
+    val stageClearBonus = if (isFirstClear) 2 else 0
+    val parMasteryBonus = if (isFirstThreeStar) 1 else 0
+    preferencesRepository.addHints(stageClearBonus + parMasteryBonus)
+    return HintRewardSummary(
+      totalHintsEarned = stageClearBonus + parMasteryBonus,
+      stageClearBonus = stageClearBonus,
+      parMasteryBonus = parMasteryBonus,
     )
   }
 
