@@ -58,6 +58,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -153,7 +154,12 @@ fun GameScreen(
                 elapsedMs = elapsedMs,
                 timerEnabled = prefs.timerEnabled,
               )
-              ActiveHintBanner(activeHint = uiState.activeHint)
+              Box(
+                modifier = Modifier.fillMaxWidth().height(44.dp),
+                contentAlignment = Alignment.Center,
+              ) {
+                ActiveHintBanner(activeHint = uiState.activeHint)
+              }
               TacticalControlDock(
                 uiState = uiState,
                 onUndo = viewModel::undoLastMove,
@@ -186,25 +192,42 @@ fun GameScreen(
                 elapsedMs = elapsedMs,
                 timerEnabled = prefs.timerEnabled,
               )
-              ActiveHintBanner(activeHint = uiState.activeHint)
             }
 
             Box(
-              modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 10.dp),
+              modifier = Modifier.weight(1f).fillMaxWidth(),
               contentAlignment = Alignment.Center,
             ) {
-              PuzzleBoard(
-                pieces = uiState.pieces,
-                boardGeneration = uiState.boardGeneration,
-                isWon = uiState.isWon,
-                activeHint = uiState.activeHint,
-                showOnboarding = uiState.showOnboarding,
-                colorblindPatternsEnabled = prefs.colorblindPatternsEnabled,
-                onPieceTouch = viewModel::onInteractionStarted,
-                onBlockedBump = viewModel::onBlockedBump,
-                onCommitMove = viewModel::commitContinuousMove,
-                modifier = Modifier.widthIn(max = 460.dp),
-              )
+              // Fixed overlay slot above the board so hint/notification banners never shift the puzzle box
+              Box(
+                modifier =
+                  Modifier.align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .padding(top = 8.dp)
+                    .zIndex(2f),
+                contentAlignment = Alignment.Center,
+              ) {
+                ActiveHintBanner(activeHint = uiState.activeHint)
+              }
+
+              Box(
+                modifier = Modifier.fillMaxSize().padding(top = 52.dp, bottom = 10.dp),
+                contentAlignment = Alignment.Center,
+              ) {
+                PuzzleBoard(
+                  pieces = uiState.pieces,
+                  boardGeneration = uiState.boardGeneration,
+                  isWon = uiState.isWon,
+                  activeHint = uiState.activeHint,
+                  showOnboarding = uiState.showOnboarding,
+                  colorblindPatternsEnabled = prefs.colorblindPatternsEnabled,
+                  onPieceTouch = viewModel::onInteractionStarted,
+                  onBlockedBump = viewModel::onBlockedBump,
+                  onCommitMove = viewModel::commitContinuousMove,
+                  modifier = Modifier.widthIn(max = 460.dp),
+                )
+              }
             }
 
             TacticalControlDock(
@@ -471,12 +494,14 @@ private fun StatColumn(
       text = label,
       style = MaterialTheme.typography.labelSmall,
       color = palette.onSurfaceMuted,
+      maxLines = 1,
     )
     Text(
       text = value,
       style = MaterialTheme.typography.titleMedium,
       fontWeight = FontWeight.Bold,
       color = valueColor,
+      maxLines = 1,
     )
   }
 }
