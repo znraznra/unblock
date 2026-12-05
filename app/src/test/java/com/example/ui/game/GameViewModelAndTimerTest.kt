@@ -1,6 +1,7 @@
 package com.example.ui.game
 
 import android.content.Context
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.audio.SoundEvent
@@ -11,11 +12,12 @@ import com.example.data.UnblockDatabase
 import com.example.data.UnblockRepository
 import com.example.data.UserPreferencesRepository
 import com.example.engine.BoardSolver
+import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -40,6 +42,7 @@ class GameViewModelAndTimerTest {
   private lateinit var db: UnblockDatabase
   private lateinit var repository: UnblockRepository
   private lateinit var fakeSound: RecordingSoundPlayer
+  private lateinit var prefsFile: File
 
   private class RecordingSoundPlayer : SoundPlayer {
     val events = mutableListOf<SoundEvent>()
@@ -56,19 +59,36 @@ class GameViewModelAndTimerTest {
     override fun release() {}
   }
 
+  private fun awaitCondition(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
+    val deadline = System.currentTimeMillis() + timeoutMs
+    while (System.currentTimeMillis() < deadline) {
+      testDispatcher.scheduler.advanceUntilIdle()
+      if (condition()) return
+      Thread.sleep(10)
+    }
+    testDispatcher.scheduler.advanceUntilIdle()
+  }
+
   @Before
   fun setup() {
     Dispatchers.setMain(testDispatcher)
     val context = ApplicationProvider.getApplicationContext<Context>()
-    db = Room.inMemoryDatabaseBuilder(context, UnblockDatabase::class.java).allowMainThreadQueries().build()
-    val prefs = UserPreferencesRepository(context)
-    repository = UnblockRepository(db.unblockDao(), prefs)
+    db =
+      Room.inMemoryDatabaseBuilder(context, UnblockDatabase::class.java)
+        .allowMainThreadQueries()
+        .setQueryExecutor(Runnable::run)
+        .setTransactionExecutor(Runnable::run)
+        .build()
+    prefsFile = File(context.cacheDir, "game_vm_prefs_${UUID.randomUUID()}.preferences_pb")
+    val dataStore = PreferenceDataStoreFactory.create(produceFile = { prefsFile })
+    repository = UnblockRepository(db.unblockDao(), UserPreferencesRepository(dataStore))
     fakeSound = RecordingSoundPlayer()
   }
 
   @After
   fun tearDown() {
     db.close()
+    prefsFile.delete()
     Dispatchers.resetMain()
   }
 
@@ -105,11 +125,7 @@ class GameViewModelAndTimerTest {
       var clock = 100L
       val vm = GameViewModel(repository, fakeSound, LevelTimer { clock }, testDispatcher)
       vm.loadLevel(1)
-      val deadline = System.currentTimeMillis() + 5_000L
-      while (vm.uiState.value.isLoading && System.currentTimeMillis() < deadline) {
-        advanceUntilIdle()
-        Thread.sleep(10)
-      }
+      awaitCondition { !vm.uiState.value.isLoading && vm.uiState.value.puzzle != null }
 
       val initialState = vm.uiState.value
       val initialPieces = initialState.pieces
@@ -119,14 +135,14 @@ class GameViewModelAndTimerTest {
 
       // Request Ghost Hint once -> spends 1 persistent hint
       vm.requestGhostHint()
-      advanceUntilIdle()
+      awaitCondition { !vm.uiState.value.isSolvingHint && vm.uiState.value.activeHint != null }
       val afterHint = vm.uiState.value
       assertNotNull(afterHint.activeHint)
       assertEquals(DEFAULT_INITIAL_HINTS - 1, afterHint.hintsRemaining)
 
       // Requesting again while hint is already displayed must NOT double-charge
       vm.requestGhostHint()
-      advanceUntilIdle()
+      testDispatcher.scheduler.advanceUntilIdle()
       assertEquals(DEFAULT_INITIAL_HINTS - 1, vm.uiState.value.hintsRemaining)
 
       // Make up to 6 distinct valid steps
@@ -138,7 +154,9 @@ class GameViewModelAndTimerTest {
         if (vm.uiState.value.isWon) break
       }
 
-      if (!vm.uiState.value.isWon) {
+      if (vm.uiState.value.isWon) {
+        awaitCondition { vm.uiState.value.lastHintReward != null }
+      } else {
         repeat(5) { vm.undoLastMove() }
         assertEquals(0, vm.uiState.value.undosRemaining)
         assertFalse(vm.uiState.value.canUndo)
@@ -146,6 +164,7 @@ class GameViewModelAndTimerTest {
 
       val expectedBalanceAfter = repository.userPreferences.first().hintBalance
       vm.restartLevel()
+      awaitCondition { vm.uiState.value.hintsRemaining == expectedBalanceAfter }
       val restarted = vm.uiState.value
       assertEquals(initialPieces, restarted.pieces)
       assertEquals(0, restarted.moveCount)
@@ -160,18 +179,19 @@ class GameViewModelAndTimerTest {
     runTest(testDispatcher) {
       val vm = GameViewModel(repository, fakeSound, LevelTimer { 0L }, testDispatcher)
       vm.loadLevel(1)
-      val deadline = System.currentTimeMillis() + 5_000L
-      while (vm.uiState.value.isLoading && System.currentTimeMillis() < deadline) {
-        advanceUntilIdle()
-        Thread.sleep(10)
-      }
+      awaitCondition { !vm.uiState.value.isLoading && vm.uiState.value.puzzle != null }
 
       // Solve level 1 optimally at par -> +1 clear +1 3-star par = +2 hints
-      while (!vm.uiState.value.isWon) {
+      var steps = 0
+      while (!vm.uiState.value.isWon && steps < 30) {
         val hint = BoardSolver.solveFirstMove(vm.uiState.value.pieces) ?: break
         vm.commitMove(hint.pieceId, hint.toRow, hint.toCol)
+        steps++
       }
-      advanceUntilIdle()
+      awaitCondition {
+        vm.uiState.value.lastHintReward != null &&
+          vm.uiState.value.hintsRemaining == DEFAULT_INITIAL_HINTS + 2
+      }
       assertTrue(vm.uiState.value.isWon)
       assertEquals(2, vm.uiState.value.lastHintReward?.totalHintsEarned)
       assertEquals(DEFAULT_INITIAL_HINTS + 2, vm.uiState.value.hintsRemaining)
@@ -179,25 +199,28 @@ class GameViewModelAndTimerTest {
       // Daily free claim grants +2 once per calendar date
       assertTrue(repository.claimDailyFreeHints("2026-12-04"))
       assertFalse(repository.claimDailyFreeHints("2026-12-04"))
-      advanceUntilIdle()
+      awaitCondition { vm.uiState.value.hintsRemaining == DEFAULT_INITIAL_HINTS + 4 }
       assertEquals(DEFAULT_INITIAL_HINTS + 4, repository.userPreferences.first().hintBalance)
 
       // Bonus sprint disallows hints and rewards +2 on solve
       vm.loadHintSprint()
-      while (vm.uiState.value.isLoading) {
-        advanceUntilIdle()
-        Thread.sleep(10)
-      }
+      awaitCondition { !vm.uiState.value.isLoading && vm.uiState.value.puzzle != null }
       assertTrue(vm.uiState.value.isSprintMode)
       vm.requestGhostHint()
-      advanceUntilIdle()
+      testDispatcher.scheduler.advanceUntilIdle()
       assertNull(vm.uiState.value.activeHint)
 
-      while (!vm.uiState.value.isWon) {
+      var sprintSteps = 0
+      while (!vm.uiState.value.isWon && sprintSteps < 40) {
         val hint = BoardSolver.solveFirstMove(vm.uiState.value.pieces) ?: break
         vm.commitMove(hint.pieceId, hint.toRow, hint.toCol)
+        sprintSteps++
       }
-      advanceUntilIdle()
+      awaitCondition {
+        vm.uiState.value.lastHintReward != null &&
+          vm.uiState.value.hintsRemaining == DEFAULT_INITIAL_HINTS + 6
+      }
+      assertTrue(vm.uiState.value.isWon)
       assertEquals(2, vm.uiState.value.lastHintReward?.sprintBonus)
       assertEquals(DEFAULT_INITIAL_HINTS + 6, repository.userPreferences.first().hintBalance)
       assertEquals(1, repository.userPreferences.first().hintSprintsCompleted)
