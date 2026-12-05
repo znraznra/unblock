@@ -69,7 +69,27 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  val precomputedRobolectricDir: String? =
+    providers.gradleProperty("robolectric.dependency.dir").orNull
+      ?: providers.environmentVariable("ROBOLECTRIC_DEPENDENCY_DIR").orNull
+      ?: listOf(
+        file("${System.getProperty("user.home")}/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7"),
+        file("/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7"),
+      ).firstOrNull { dir ->
+        File(dir, "android-all-instrumented-16-robolectric-13921718-i7.jar").isFile
+      }?.absolutePath
+
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { testTask ->
+        if (precomputedRobolectricDir != null) {
+          testTask.systemProperty("robolectric.dependency.dir", precomputedRobolectricDir)
+          testTask.systemProperty("robolectric.offline", "true")
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

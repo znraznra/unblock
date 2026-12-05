@@ -479,12 +479,13 @@ class GameViewModel(
         val hint =
           withContext(computeDispatcher) { BoardSolver.solveFirstMoveContinuous(state.pieces) }
         if (hint != null && repository.spendHint()) {
+          val updatedBalance = repository.preferencesRepository.getSnapshot().hintBalance
           emitFeedback(SoundEvent.PICKUP)
           _uiState.update {
             it.copy(
               isSolvingHint = false,
               activeHint = hint,
-              hintsRemaining = (it.hintsRemaining - 1).coerceAtLeast(0),
+              hintsRemaining = updatedBalance,
             )
           }
         } else {

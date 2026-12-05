@@ -39,6 +39,26 @@ jobs:
             tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
           fi
 
+      - name: Cache Robolectric Android SDK artifact
+        id: cache-robolectric
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7
+          key: robolectric-sdk-36-16-13921718-i7
+
+      - name: Download Robolectric Android SDK artifact
+        if: steps.cache-robolectric.outputs.cache-hit != 'true'
+        run: |
+          DEST_DIR="$HOME/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7"
+          JAR_FILE="$DEST_DIR/android-all-instrumented-16-robolectric-13921718-i7.jar"
+          ARTIFACT_PATH="org/robolectric/android-all-instrumented/16-robolectric-13921718-i7/android-all-instrumented-16-robolectric-13921718-i7.jar"
+          mkdir -p "$DEST_DIR"
+          curl -fSL --retry 5 --retry-delay 3 --retry-all-errors "https://maven-central.storage-download.googleapis.com/maven2/$ARTIFACT_PATH" -o "$JAR_FILE" \
+            || curl -fSL --retry 5 --retry-delay 5 --retry-all-errors "https://repo1.maven.org/maven2/$ARTIFACT_PATH" -o "$JAR_FILE" \
+            || curl -fSL --retry 5 --retry-delay 5 --retry-all-errors "https://repo.maven.apache.org/maven2/$ARTIFACT_PATH" -o "$JAR_FILE"
+          test -s "$JAR_FILE"
+          echo "ROBOLECTRIC_DEPENDENCY_DIR=$DEST_DIR" >> "$GITHUB_ENV"
+
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
