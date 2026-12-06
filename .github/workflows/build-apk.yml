@@ -12,6 +12,9 @@ concurrency:
   group: android-release-apk-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     name: Test & Build Release APK
@@ -114,6 +117,42 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      - name: Clean up decoded keystores
+      - name: Publish signed APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK_SOURCE=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' ! -name '*-unsigned.apk' | head -n 1)
+          if [ -z "$APK_SOURCE" ]; then
+            APK_SOURCE=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
+          fi
+          if [ -z "$APK_SOURCE" ] || [ ! -s "$APK_SOURCE" ]; then
+            echo "::error::No release APK found to publish."
+            exit 1
+          fi
+
+          VERSION_NAME=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+          VERSION_NAME="${VERSION_NAME:-1.0.0}"
+
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            RELEASE_TAG="${{ github.ref_name }}"
+            RELEASE_TITLE="Unblock! $RELEASE_TAG"
+          else
+            RELEASE_TAG="v${VERSION_NAME}-build.${{ github.run_number }}"
+            RELEASE_TITLE="Unblock! v${VERSION_NAME} (Build #${{ github.run_number }})"
+          fi
+
+          RELEASE_APK="${{ runner.temp }}/unblock-${RELEASE_TAG}.apk"
+          cp "$APK_SOURCE" "$RELEASE_APK"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$RELEASE_APK" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$RELEASE_APK" \
+              --target "${{ github.sha }}" \
+              --title "$RELEASE_TITLE" \
+              --generate-notes
+          fi
+
+      - name: Clean up temporary files
         if: always()
-        run: rm -f "${{ runner.temp }}/upload-keystore.jks" debug.keystore
+        run: rm -f "${{ runner.temp }}/upload-keystore.jks" "${{ runner.temp }}"/unblock-*.apk debug.keystore
